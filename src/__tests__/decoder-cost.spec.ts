@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { createQrDecoder } from "../scan/qr/decoder.js";
 import type { GrayImage } from "../scan/types.js";
+
+const flat = (width: number, height: number): GrayImage => ({
+  data: new Uint8ClampedArray(width * height).fill(200),
+  width,
+  height
+});
 
 /**
  * The retry ladder is what makes this decoder read difficult images, and it
@@ -13,12 +19,6 @@ import type { GrayImage } from "../scan/types.js";
  * at two frames a second while finding nothing.
  */
 describe(`decoder cost`, () => {
-  const flat = (width: number, height: number): GrayImage => ({
-    data: new Uint8ClampedArray(width * height).fill(200),
-    width,
-    height
-  });
-
   it(`abandons a frame with no finder candidates quickly`, () => {
     // WHY: guards the early exit. Without it every empty frame pays for the
     // whole ladder — two binarizers, both polarities, a blur, a shifted copy
@@ -98,7 +98,7 @@ describe(`decoder cost`, () => {
       const data = new Uint8ClampedArray(width * height);
       let state = 1;
       for (let i = 0; i < data.length; i++) {
-        state = (state * 1103515245 + 12345) & 0x7fffffff;
+        state = (state * 1_103_515_245 + 12_345) & 0x7f_ff_ff_ff;
         data[i] = (state >> 16) & 0xff;
       }
 

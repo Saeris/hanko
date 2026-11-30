@@ -85,6 +85,36 @@ export const describeDevice = (userAgent: string | null): string => {
   return browser === null ? platform : `${platform} · ${browser}`;
 };
 
+/**
+ * Listeners waiting on changes, keyed by subject.
+ *
+ * Lets the account screen update in place — approving on a phone visibly adds
+ * a row on the dashboard without a refresh. Per-subject so one account's
+ * changes never wake another's stream.
+ */
+const listeners = new Map<string, Set<() => void>>();
+
+/** Watch a subject's sessions. Returns the unsubscribe. */
+export const subscribe = (
+  subject: string,
+  onChange: () => void
+): (() => void) => {
+  const set = listeners.get(subject) ?? new Set();
+  set.add(onChange);
+  listeners.set(subject, set);
+
+  return () => {
+    set.delete(onChange);
+    // Dropped entirely when empty, so the map does not accumulate one entry
+    // per account that ever opened the page.
+    if (set.size === 0) listeners.delete(subject);
+  };
+};
+
+const notify = (subject: string): void => {
+  for (const listener of listeners.get(subject) ?? []) listener();
+};
+
 /** Mint a session for a device that just completed the flow. */
 export const createDeviceSession = ({
   subject,
@@ -141,7 +171,7 @@ export const listSessions = (
 ): PublicSession[] =>
   [...sessions.values()]
     .filter((session) => session.subject === subject)
-    .sort((a, b) => b.createdAt - a.createdAt)
+    .toSorted((a, b) => b.createdAt - a.createdAt)
     .map((session) => ({
       // The token identifies the session, but handing it to the client would
       // hand over the credential. A hash-free prefix is enough to address a
@@ -184,36 +214,6 @@ export const revokeAll = (subject: string, except?: string): number => {
   }
   if (count > 0) notify(subject);
   return count;
-};
-
-/**
- * Listeners waiting on changes, keyed by subject.
- *
- * Lets the account screen update in place — approving on a phone visibly adds
- * a row on the dashboard without a refresh. Per-subject so one account's
- * changes never wake another's stream.
- */
-const listeners = new Map<string, Set<() => void>>();
-
-/** Watch a subject's sessions. Returns the unsubscribe. */
-export const subscribe = (
-  subject: string,
-  onChange: () => void
-): (() => void) => {
-  const set = listeners.get(subject) ?? new Set();
-  set.add(onChange);
-  listeners.set(subject, set);
-
-  return () => {
-    set.delete(onChange);
-    // Dropped entirely when empty, so the map does not accumulate one entry
-    // per account that ever opened the page.
-    if (set.size === 0) listeners.delete(subject);
-  };
-};
-
-const notify = (subject: string): void => {
-  for (const listener of listeners.get(subject) ?? []) listener();
 };
 
 /**

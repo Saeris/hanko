@@ -350,6 +350,46 @@ export const transformFromOutlines = (
   return fitTransform(correspondences);
 };
 
+/** Lengths of the constant-colour runs along a line, or null if it leaves the image. */
+const runLengthsAlong = (
+  matrix: BitMatrix,
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number
+): number[] | null => {
+  const steps = Math.round(Math.hypot(toX - fromX, toY - fromY));
+  if (steps < 10) return null;
+
+  const runs: number[] = [];
+  let previous: number | null = null;
+  let length = 0;
+
+  for (let i = 0; i <= steps; i++) {
+    const x = Math.round(fromX + ((toX - fromX) * i) / steps);
+    const y = Math.round(fromY + ((toY - fromY) * i) / steps);
+    if (x < 0 || y < 0 || x >= matrix.width || y >= matrix.height) return null;
+
+    const value = matrix.bits[y * matrix.width + x];
+    if (previous === null) {
+      previous = value;
+      length = 1;
+      continue;
+    }
+
+    if (value === previous) {
+      length++;
+    } else {
+      runs.push(length);
+      previous = value;
+      length = 1;
+    }
+  }
+
+  runs.push(length);
+  return runs;
+};
+
 /**
  * Measure the symbol's size by counting timing-pattern transitions.
  *
@@ -439,46 +479,6 @@ export const sizeFromTimingPattern = (
   const estimate = best.runs + 11;
   const snapped = Math.round((estimate - 17) / 4) * 4 + 17;
   return snapped >= 21 && snapped <= 177 ? snapped : null;
-};
-
-/** Lengths of the constant-colour runs along a line, or null if it leaves the image. */
-const runLengthsAlong = (
-  matrix: BitMatrix,
-  fromX: number,
-  fromY: number,
-  toX: number,
-  toY: number
-): number[] | null => {
-  const steps = Math.round(Math.hypot(toX - fromX, toY - fromY));
-  if (steps < 10) return null;
-
-  const runs: number[] = [];
-  let previous: number | null = null;
-  let length = 0;
-
-  for (let i = 0; i <= steps; i++) {
-    const x = Math.round(fromX + ((toX - fromX) * i) / steps);
-    const y = Math.round(fromY + ((toY - fromY) * i) / steps);
-    if (x < 0 || y < 0 || x >= matrix.width || y >= matrix.height) return null;
-
-    const value = matrix.bits[y * matrix.width + x];
-    if (previous === null) {
-      previous = value;
-      length = 1;
-      continue;
-    }
-
-    if (value === previous) {
-      length++;
-    } else {
-      runs.push(length);
-      previous = value;
-      length = 1;
-    }
-  }
-
-  runs.push(length);
-  return runs;
 };
 
 /**

@@ -18,7 +18,7 @@ const noise = (width, height, seed) => {
   // Deterministic, so profiles are comparable between runs.
   let state = seed;
   for (let i = 0; i < data.length; i++) {
-    state = (state * 1103515245 + 12345) & 0x7fffffff;
+    state = (state * 1_103_515_245 + 12_345) & 0x7f_ff_ff_ff;
     data[i] = (state >> 16) & 0xff;
   }
   return { data, width, height };

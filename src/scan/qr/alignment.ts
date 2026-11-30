@@ -88,11 +88,12 @@ export const bottomRightAlignmentPosition = (
   version: number
 ): number | null => {
   const centers = ALIGNMENT_CENTERS[version];
+  // oxlint-disable-next-line typescript/no-unnecessary-condition -- out-of-range index at runtime; the type omits `undefined` because `noUncheckedIndexedAccess` is off
   if (centers === undefined || centers.length === 0) return null;
 
   // The last coordinate is nearest the bottom-right corner. Both axes use the
   // same value, since the pattern grid is symmetric.
-  return centers[centers.length - 1] ?? null;
+  return centers.at(-1) ?? null;
 };
 
 const bitAt = (matrix: BitMatrix, x: number, y: number): number => {
@@ -186,63 +187,35 @@ export const findAlignmentPattern = (
   return null;
 };
 
-/**
- * Locate every alignment pattern, giving a measured grid of reference points.
- *
- * Returns a row-major grid the same shape as the version's alignment
- * coordinates, with `null` wherever a pattern could not be found — damaged,
- * glared out, or (at three corners) overlapping a finder and therefore absent
- * by design.
- *
- * This is what makes piecewise sampling possible: rather than one fourth
- * corner, it measures where the symbol actually is at points spread across its
- * whole area, which is the only way to see a warp that a single plane cannot
- * model.
- */
-export const locateAlignmentGrid = (
-  matrix: BitMatrix,
-  transform: Transform,
-  size: number,
-  version: number,
-  moduleSize: number
+/** Nearest located neighbours along one axis, with their distances. */
+const neighbours = (
+  at: (index: number) => Point | null,
+  length: number,
+  index: number
 ): {
-  anchors: Array<Array<Point | null>>;
-  positions: readonly number[];
-} | null => {
-  const centers = ALIGNMENT_CENTERS[version];
-  if (centers === undefined || centers.length < 2) return null;
+  before?: { point: Point; gap: number };
+  after?: { point: Point; gap: number };
+} => {
+  const result: {
+    before?: { point: Point; gap: number };
+    after?: { point: Point; gap: number };
+  } = {};
 
-  const span = size - 7;
-  const anchors: Array<Array<Point | null>> = [];
-
-  for (const cy of centers) {
-    const row: Array<Point | null> = [];
-    for (const cx of centers) {
-      // The three finder corners have no alignment pattern. Their positions
-      // are known exactly from the finders themselves, so they are supplied
-      // by the caller rather than searched for here.
-      const nearFinder =
-        (cx <= 8 && cy <= 8) ||
-        (cx <= 8 && cy >= size - 9) ||
-        (cx >= size - 9 && cy <= 8);
-
-      const predicted = applyTransform(
-        transform,
-        (cx - 3.5) / span,
-        (cy - 3.5) / span
-      );
-
-      row.push(
-        nearFinder
-          ? predicted
-          : findAlignmentPattern(matrix, predicted, moduleSize)
-      );
+  for (let i = index - 1; i >= 0; i--) {
+    const point = at(i);
+    if (point !== null) {
+      result.before = { point, gap: index - i };
+      break;
     }
-    anchors.push(row);
   }
-
-  interpolateMissing(anchors);
-  return { anchors, positions: centers };
+  for (let i = index + 1; i < length; i++) {
+    const point = at(i);
+    if (point !== null) {
+      result.after = { point, gap: i - index };
+      break;
+    }
+  }
+  return result;
 };
 
 /**
@@ -263,37 +236,6 @@ export const locateAlignmentGrid = (
 const interpolateMissing = (anchors: Array<Array<Point | null>>): void => {
   const rows = anchors.length;
   const columns = anchors[0]?.length ?? 0;
-
-  /** Nearest located neighbours along one axis, with their distances. */
-  const neighbours = (
-    at: (index: number) => Point | null,
-    length: number,
-    index: number
-  ): {
-    before?: { point: Point; gap: number };
-    after?: { point: Point; gap: number };
-  } => {
-    const result: {
-      before?: { point: Point; gap: number };
-      after?: { point: Point; gap: number };
-    } = {};
-
-    for (let i = index - 1; i >= 0; i--) {
-      const point = at(i);
-      if (point !== null) {
-        result.before = { point, gap: index - i };
-        break;
-      }
-    }
-    for (let i = index + 1; i < length; i++) {
-      const point = at(i);
-      if (point !== null) {
-        result.after = { point, gap: i - index };
-        break;
-      }
-    }
-    return result;
-  };
 
   for (let row = 0; row < rows; row++) {
     for (let column = 0; column < columns; column++) {
@@ -334,6 +276,66 @@ const interpolateMissing = (anchors: Array<Array<Point | null>>): void => {
       }
     }
   }
+};
+
+/**
+ * Locate every alignment pattern, giving a measured grid of reference points.
+ *
+ * Returns a row-major grid the same shape as the version's alignment
+ * coordinates, with `null` wherever a pattern could not be found — damaged,
+ * glared out, or (at three corners) overlapping a finder and therefore absent
+ * by design.
+ *
+ * This is what makes piecewise sampling possible: rather than one fourth
+ * corner, it measures where the symbol actually is at points spread across its
+ * whole area, which is the only way to see a warp that a single plane cannot
+ * model.
+ */
+export const locateAlignmentGrid = (
+  matrix: BitMatrix,
+  transform: Transform,
+  size: number,
+  version: number,
+  moduleSize: number
+): {
+  anchors: Array<Array<Point | null>>;
+  positions: readonly number[];
+} | null => {
+  const centers = ALIGNMENT_CENTERS[version];
+  // oxlint-disable-next-line typescript/no-unnecessary-condition -- out-of-range index at runtime; the type omits `undefined` because `noUncheckedIndexedAccess` is off
+  if (centers === undefined || centers.length < 2) return null;
+
+  const span = size - 7;
+  const anchors: Array<Array<Point | null>> = [];
+
+  for (const cy of centers) {
+    const row: Array<Point | null> = [];
+    for (const cx of centers) {
+      // The three finder corners have no alignment pattern. Their positions
+      // are known exactly from the finders themselves, so they are supplied
+      // by the caller rather than searched for here.
+      const nearFinder =
+        (cx <= 8 && cy <= 8) ||
+        (cx <= 8 && cy >= size - 9) ||
+        (cx >= size - 9 && cy <= 8);
+
+      const predicted = applyTransform(
+        transform,
+        (cx - 3.5) / span,
+        (cy - 3.5) / span
+      );
+
+      row.push(
+        nearFinder
+          ? predicted
+          : findAlignmentPattern(matrix, predicted, moduleSize)
+      );
+    }
+    anchors.push(row);
+  }
+
+  interpolateMissing(anchors);
+  return { anchors, positions: centers };
 };
 
 /**

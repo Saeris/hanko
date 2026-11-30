@@ -46,7 +46,7 @@ export const openCamera = async (
   const context = canvas.getContext(`2d`, { willReadFrequently: true });
   if (context === null) throw new Error(`2d canvas is unavailable`);
 
-  const [track] = stream.getVideoTracks();
+  const track = stream.getVideoTracks().at(0);
 
   return {
     settings: track?.getSettings() ?? {},

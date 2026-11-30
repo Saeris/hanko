@@ -63,6 +63,7 @@ export const sleep = async (
   // noticing it was cancelled — a visibly stuck UI on a long cadence.
   await new Promise<void>((resolve) => {
     const finish = (): void => {
+      // oxlint-disable-next-line no-use-before-define -- `finish` and `timer` refer to each other; `finish` only runs from the timer or the abort listener, both registered after `timer` is initialised
       clearTimeout(timer);
       signal?.removeEventListener(`abort`, finish);
       // oxlint-disable-next-line promise/no-multiple-resolved
@@ -105,6 +106,19 @@ export type AuthorizationOutcome =
   | { status: `denied` }
   | { status: `expired` }
   | { status: `aborted` };
+
+/**
+ * Read the `error` field of a token response.
+ *
+ * Returns `undefined` only when the field is genuinely absent — that is the
+ * success signal. A present-but-non-string value is reported as a placeholder
+ * so it maps to the unknown-code branch and keeps polling, rather than being
+ * mistaken for success.
+ */
+const errorCode = (body: object): string | undefined => {
+  if (!(`error` in body)) return undefined;
+  return typeof body.error === `string` ? body.error : `malformed_error`;
+};
 
 export class DeviceAuthClient {
   readonly #tokenUrl: string;
@@ -190,6 +204,7 @@ export class DeviceAuthClient {
         break;
       }
 
+      // oxlint-disable-next-line no-await-in-loop -- polling: each wait and request depends on the previous response (RFC 8628 interval and slow_down)
       await this.#sleep(this.#context.intervalSeconds * 1000, signal);
       if (signal?.aborted) {
         this.#send({ type: `ABORT` });
@@ -197,6 +212,7 @@ export class DeviceAuthClient {
       }
 
       this.#send({ type: `TICK` });
+      // oxlint-disable-next-line no-await-in-loop -- polling: the next iteration reads the state this request settles
       await this.#poll(signal);
     }
 
@@ -263,21 +279,27 @@ export class DeviceAuthClient {
 
   #outcome(): AuthorizationOutcome {
     switch (this.#state) {
-      case `authorized`:
+      case `authorized`: {
         return { status: `authorized`, tokens: this.#tokens ?? {} };
-      case `denied`:
+      }
+      case `denied`: {
         return { status: `denied` };
-      case `expired`:
+      }
+      case `expired`: {
         return { status: `expired` };
-      case `aborted`:
+      }
+      case `aborted`: {
         return { status: `aborted` };
+      }
       // `run` only calls this once the machine has settled, so the live states
       // are unreachable. Reported as aborted rather than thrown: a UI showing
       // "cancelled" is a better failure than a crashed sign-in screen.
       case `idle`:
       case `waiting`:
-      case `polling`:
+      case `polling`: {
         return { status: `aborted` };
+      }
+      // no default
     }
   }
 }
@@ -314,19 +336,6 @@ export const pollUntilAuthorized = async ({
       }
     }
   }).run(signal);
-
-/**
- * Read the `error` field of a token response.
- *
- * Returns `undefined` only when the field is genuinely absent — that is the
- * success signal. A present-but-non-string value is reported as a placeholder
- * so it maps to the unknown-code branch and keeps polling, rather than being
- * mistaken for success.
- */
-const errorCode = (body: object): string | undefined => {
-  if (!(`error` in body)) return undefined;
-  return typeof body.error === `string` ? body.error : `malformed_error`;
-};
 
 /**
  * Narrow an arbitrary JSON body to a device-authorization response.

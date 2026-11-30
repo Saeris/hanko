@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { createAuthorizationHandler, createHandlers } from "../handlers.js";
 import { HankoServer } from "../server.js";
 import { KvDeviceGrantStore } from "../stores/kv.js";
@@ -9,7 +9,7 @@ const fakeKv = (): KeyValueAdapter & { store: Map<string, string> } => {
   const store = new Map<string, string>();
   return {
     store,
-    get: async (key) => Promise.resolve(store.get(key) ?? null),
+    get: async (key) => store.get(key) ?? null,
     set: async (key, value) => {
       store.set(key, value);
       await Promise.resolve();

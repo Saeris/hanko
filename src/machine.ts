@@ -184,6 +184,12 @@ export const pollTransition = (state: PollState, event: PollEvent): PollState =>
 export const isPollSettled = (state: PollState): boolean =>
   POLL_TRANSITIONS[state] === undefined;
 
+/** RFC 8628 §3.5: `slow_down` adds exactly this many seconds, permanently. */
+export const SLOW_DOWN_INCREMENT_SECONDS = 5;
+
+/** Ceiling for network backoff, so a long outage cannot stall the flow. */
+export const MAX_BACKOFF_SECONDS = 60;
+
 /**
  * Context reducer, pure and separate from the state reducer.
  *
@@ -197,14 +203,15 @@ export const pollContextTransition = (
   event: PollEvent
 ): PollContext => {
   switch (event.type) {
-    case `SLOW_DOWN`:
+    case `SLOW_DOWN`: {
       // Additive and sticky. Never reset on a later success.
       return {
         ...context,
         intervalSeconds: context.intervalSeconds + SLOW_DOWN_INCREMENT_SECONDS,
         attempts: context.attempts + 1
       };
-    case `NETWORK_ERROR`:
+    }
+    case `NETWORK_ERROR`: {
       // Exponential, capped. The spec recommends backoff for connection
       // failures specifically, as distinct from the server's pacing signal.
       return {
@@ -215,8 +222,10 @@ export const pollContextTransition = (
         ),
         attempts: context.attempts + 1
       };
-    case `AUTHORIZATION_PENDING`:
+    }
+    case `AUTHORIZATION_PENDING`: {
       return { ...context, attempts: context.attempts + 1 };
+    }
     // Lifecycle and terminal events carry no cadence change: the interval a
     // flow ended on is not information anyone needs afterwards.
     case `START`:
@@ -225,16 +234,12 @@ export const pollContextTransition = (
     case `ACCESS_DENIED`:
     case `EXPIRED_TOKEN`:
     case `DEADLINE`:
-    case `ABORT`:
+    case `ABORT`: {
       return context;
+    }
+    // no default
   }
 };
-
-/** RFC 8628 §3.5: `slow_down` adds exactly this many seconds, permanently. */
-export const SLOW_DOWN_INCREMENT_SECONDS = 5;
-
-/** Ceiling for network backoff, so a long outage cannot stall the flow. */
-export const MAX_BACKOFF_SECONDS = 60;
 
 /**
  * Map a token-endpoint response's `error` field to a poll event.
@@ -246,18 +251,24 @@ export const MAX_BACKOFF_SECONDS = 60;
  */
 export const eventForTokenError = (error: string | undefined): PollEvent => {
   switch (error) {
-    case undefined:
+    case undefined: {
       return { type: `SUCCESS` };
-    case `authorization_pending`:
+    }
+    case `authorization_pending`: {
       return { type: `AUTHORIZATION_PENDING` };
-    case `slow_down`:
+    }
+    case `slow_down`: {
       return { type: `SLOW_DOWN` };
-    case `access_denied`:
+    }
+    case `access_denied`: {
       return { type: `ACCESS_DENIED` };
-    case `expired_token`:
+    }
+    case `expired_token`: {
       return { type: `EXPIRED_TOKEN` };
-    default:
+    }
+    default: {
       return { type: `AUTHORIZATION_PENDING` };
+    }
   }
 };
 

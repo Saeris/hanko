@@ -1,10 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import {
   decode,
   encode,
   generatorPolynomial,
   ReedSolomonError
 } from "../scan/qr/reed-solomon.js";
+
+/** Deterministic pseudo-random data, so a failure is reproducible. */
+const dataOf = (length: number, seed: number): number[] => {
+  const out: number[] = [];
+  let x = seed;
+  for (let i = 0; i < length; i++) {
+    x = (x * 1_103_515_245 + 12_345) & 0x7f_ff_ff_ff;
+    out.push((x >> 16) & 0xff);
+  }
+  return out;
+};
 
 /**
  * Verified by round trip: encode, damage, decode, compare.
@@ -15,17 +26,6 @@ import {
  * to plausible garbage. Only round-tripping real damage proves the repair.
  */
 describe(`reed-Solomon`, () => {
-  /** Deterministic pseudo-random data, so a failure is reproducible. */
-  const dataOf = (length: number, seed: number): number[] => {
-    const out: number[] = [];
-    let x = seed;
-    for (let i = 0; i < length; i++) {
-      x = (x * 1103515245 + 12345) & 0x7fffffff;
-      out.push((x >> 16) & 0xff);
-    }
-    return out;
-  };
-
   it(`round-trips an undamaged block`, () => {
     const data = dataOf(16, 1);
     const block = encode(data, 10);
@@ -46,7 +46,7 @@ describe(`reed-Solomon`, () => {
       const damaged = [...block];
       for (let i = 0; i < errorCount; i++) {
         // Spread the damage out; adjacent errors are an easier case.
-        damaged[i * 4] = damaged[i * 4] ^ 0xff;
+        damaged[i * 4] ^= 0xff;
       }
 
       expect(decode(damaged, 10)).toEqual(data);
@@ -62,7 +62,7 @@ describe(`reed-Solomon`, () => {
 
     for (let position = 0; position < block.length; position++) {
       const damaged = [...block];
-      damaged[position] = damaged[position] ^ 0x5a;
+      damaged[position] ^= 0x5a;
 
       expect(decode(damaged, 10)).toEqual(data);
     }
@@ -84,7 +84,7 @@ describe(`reed-Solomon`, () => {
       const damaged = [...block];
 
       for (let i = 0; i < Math.floor(checkCount / 2); i++) {
-        damaged[i * 2] = damaged[i * 2] ^ 0x3c;
+        damaged[i * 2] ^= 0x3c;
       }
 
       expect(decode(damaged, checkCount)).toEqual(data);
@@ -114,7 +114,7 @@ describe(`reed-Solomon`, () => {
     const block = encode(data, 10);
 
     const damaged = [...block];
-    for (let i = 0; i < 9; i++) damaged[i] = damaged[i] ^ 0xff;
+    for (let i = 0; i < 9; i++) damaged[i] ^= 0xff;
 
     let result: number[] | null = null;
     try {
@@ -157,7 +157,7 @@ describe(`reed-Solomon`, () => {
         const positions: number[] = [];
         for (let i = 0; i < count; i++) {
           positions.push(i * 2);
-          damaged[i * 2] = damaged[i * 2] ^ 0x5a;
+          damaged[i * 2] ^= 0x5a;
         }
         return { block: damaged, positions };
       };
@@ -189,11 +189,11 @@ describe(`reed-Solomon`, () => {
         const positions: number[] = [];
         for (let i = 0; i < erasureCount; i++) {
           positions.push(i);
-          damaged[i] = damaged[i] ^ 0x33;
+          damaged[i] ^= 0x33;
         }
         // Two more the decoder is NOT told about.
-        damaged[20] = damaged[20] ^ 0x77;
-        damaged[22] = damaged[22] ^ 0x11;
+        damaged[20] ^= 0x77;
+        damaged[22] ^= 0x11;
         return { block: damaged, positions };
       };
 

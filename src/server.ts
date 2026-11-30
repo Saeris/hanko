@@ -92,6 +92,10 @@ export interface ApproveResult {
   grant?: DeviceGrant;
 }
 
+/** Why a decision was refused, from the state that refused it. */
+const reasonFor = (state: GrantState): `expired` | `already_resolved` =>
+  state === `expired` ? `expired` : `already_resolved`;
+
 export class HankoServer {
   readonly #store: DeviceGrantStore;
   readonly #verificationUri: string;
@@ -217,13 +221,15 @@ export class HankoServer {
     if (!grant) return { status: `expired`, error: `expired_token` };
 
     switch (grant.state) {
-      case `denied`:
+      case `denied`: {
         return { status: `denied`, error: `access_denied` };
+      }
       // A consumed grant reports as expired: a device_code is a bearer
       // credential, so a replayed poll must not hand out the subject twice.
       case `consumed`:
-      case `expired`:
+      case `expired`: {
         return { status: `expired`, error: `expired_token` };
+      }
       case `approved`: {
         // Read the subject BEFORE redeeming — `consumed` still permits it, but
         // ordering it this way keeps the read adjacent to the state that earned
@@ -244,6 +250,7 @@ export class HankoServer {
         await this.#store.update(grant.toJSON());
         return { status: `pending`, error: `authorization_pending` };
       }
+      // no default
     }
   }
 
@@ -302,10 +309,6 @@ export class HankoServer {
     return { ok: true, grant: snapshot };
   }
 }
-
-/** Why a decision was refused, from the state that refused it. */
-const reasonFor = (state: GrantState): `expired` | `already_resolved` =>
-  state === `expired` ? `expired` : `already_resolved`;
 
 /**
  * Factory kept for ergonomics and backwards compatibility.

@@ -108,3 +108,4 @@ profiles/
 
 # Vercel build output
 .vercel
+.vitest/

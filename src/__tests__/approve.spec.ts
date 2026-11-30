@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import {
   ApprovalClient,
   type ApprovalHooks,
@@ -25,7 +25,7 @@ const setup = (
     }
   );
   const client = new ApprovalClient({
-    resolve: async () => Promise.resolve(GRANT),
+    resolve: async () => GRANT,
     submit,
     ...options
   });
@@ -50,10 +50,9 @@ describe(`approval client`, () => {
     // Both topologies must converge on one confirmation flow, or every host
     // implements the security-sensitive half twice.
     const scanner: QrScanner = {
-      detect: async () =>
-        Promise.resolve([
-          { rawValue: `https://example.com/link?user_code=WDJB-MJHT` }
-        ])
+      detect: async () => [
+        { rawValue: `https://example.com/link?user_code=WDJB-MJHT` }
+      ]
     };
     const { client } = setup({ scanner });
 
@@ -69,7 +68,7 @@ describe(`approval client`, () => {
     // miss is a non-event — treating one as an error would abort the flow every
     // time the user's hand wobbled.
     const scanner: QrScanner = {
-      detect: async () => Promise.resolve([])
+      detect: async () => []
     };
     const { client } = setup({ scanner });
     client.startScanning();
@@ -82,7 +81,7 @@ describe(`approval client`, () => {
     // WHY: a typo and a phishing attempt look identical here. `invalid` is
     // recoverable via reset; `failed` would suggest the app broke.
     const { client } = setup({
-      resolve: async () => Promise.resolve(null)
+      resolve: async () => null
     });
 
     await client.submitCode(`ZZZZ-ZZZZ`);
@@ -161,7 +160,9 @@ describe(`approval client`, () => {
     // told their code was rejected.
     const onError = vi.fn<NonNullable<ApprovalHooks[`onError`]>>();
     const { client } = setup({
-      resolve: async () => Promise.reject(new Error(`offline`)),
+      resolve: async () => {
+        throw new Error(`offline`);
+      },
       hooks: { onError }
     });
 
@@ -230,7 +231,7 @@ describe(`challenges`, () => {
     // WHY: a phone without FaceID must fall back to another challenge. If a
     // missing API read as a refusal, those users could never approve anything.
     const refused = platformChallenge({
-      authenticate: async () => Promise.resolve(false)
+      authenticate: async () => false
     });
     await expect(refused.verify(undefined, `X`)).resolves.toEqual({
       ok: false,
@@ -238,7 +239,9 @@ describe(`challenges`, () => {
     });
 
     const broken = platformChallenge({
-      authenticate: async () => Promise.reject(new Error(`no API`))
+      authenticate: async () => {
+        throw new Error(`no API`);
+      }
     });
     await expect(broken.verify(undefined, `X`)).resolves.toEqual({
       ok: false,
@@ -252,7 +255,7 @@ describe(`challenges`, () => {
     // first failure must not let the second be skipped.
     const strategy = allOf([
       platformChallenge({
-        authenticate: async () => Promise.resolve(true)
+        authenticate: async () => true
       }),
       codeEntryChallenge()
     ]);

@@ -52,6 +52,7 @@ export interface ChallengeStrategy<TPrompt = unknown, TAnswer = unknown> {
 export const noChallenge = (): ChallengeStrategy<null, void> => ({
   kind: `none`,
   present: () => null,
+  // oxlint-disable-next-line unicorn/no-useless-promise-resolve-reject -- dropping Promise.resolve leaves an async function with no await, which `@typescript-eslint/require-await` rejects; `promise-function-async` rejects dropping `async`
   verify: async () => Promise.resolve({ ok: true })
 });
 
@@ -69,6 +70,7 @@ export const codeEntryChallenge = (): ChallengeStrategy<
   kind: `code-entry`,
   present: () => ({ kind: `code-entry` }),
   verify: async (answer, userCode) =>
+    // oxlint-disable-next-line unicorn/no-useless-promise-resolve-reject -- conflicts with `@typescript-eslint/require-await` and `promise-function-async`; see noChallenge
     Promise.resolve(
       // Normalized on both sides: the user is retyping from a screen, so
       // spacing, case, and the separator must not matter.
@@ -84,6 +86,22 @@ export interface TripletPrompt {
   /** The real code plus decoys, already shuffled. Render as-is. */
   choices: string[];
 }
+
+/**
+ * Fisher-Yates over a copy.
+ *
+ * Not `sort(() => Math.random() - 0.5)`, which is biased — with three choices
+ * the real code would land in one position noticeably more often, and a user
+ * who learned that could pass the challenge without reading anything.
+ */
+const defaultShuffle = <T>(items: T[]): T[] => {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+};
 
 /**
  * The user picks the real code from a small set of decoys.
@@ -121,6 +139,7 @@ export const tripletChallenge = ({
     return { kind: `triplet`, choices: shuffle([...choices]) };
   },
   verify: async (answer, userCode) =>
+    // oxlint-disable-next-line unicorn/no-useless-promise-resolve-reject -- conflicts with `@typescript-eslint/require-await` and `promise-function-async`; see noChallenge
     Promise.resolve(
       normalizeUserCode(answer) === normalizeUserCode(userCode)
         ? { ok: true }
@@ -179,25 +198,10 @@ export const allOf = (
   present: (userCode) => strategies.map((s) => s.present(userCode)),
   verify: async (answers, userCode) => {
     for (const [index, strategy] of strategies.entries()) {
+      // oxlint-disable-next-line no-await-in-loop -- challenges run in order and stop at the first failure; running them in parallel would prompt for later ones after an earlier one failed
       const result = await strategy.verify(answers[index], userCode);
       if (!result.ok) return result;
     }
     return { ok: true };
   }
 });
-
-/**
- * Fisher-Yates over a copy.
- *
- * Not `sort(() => Math.random() - 0.5)`, which is biased — with three choices
- * the real code would land in one position noticeably more often, and a user
- * who learned that could pass the challenge without reading anything.
- */
-const defaultShuffle = <T>(items: T[]): T[] => {
-  const copy = [...items];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-};

@@ -1,5 +1,5 @@
 import { encodeQR } from "etiket/qr";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { blockStructure, totalCodewords } from "../scan/qr/blocks.js";
 import { decodeMatrix } from "../scan/qr/decode-matrix.js";
 import type { ErrorCorrectionLevel } from "../scan/qr/format.js";

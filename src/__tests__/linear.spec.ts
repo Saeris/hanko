@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { blur } from "../scan/binarize.js";
 import { createLinearDecoder } from "../scan/linear/decoder.js";
 import { describeGtin } from "../scan/linear/gtin.js";
@@ -14,6 +14,80 @@ import {
 } from "../scan/linear/patterns.js";
 import type { GrayImage } from "../scan/types.js";
 
+/** Render an EAN-13 exactly as the specification describes it. */
+const render = (
+  digits: readonly number[],
+  { scale = 3, height = 60, quiet = 9, ink = 0 } = {}
+): GrayImage => {
+  const modules: number[] = [];
+  const push = (pattern: readonly number[]): void => {
+    for (const bit of pattern) modules.push(bit);
+  };
+
+  push([1, 0, 1]);
+  const parity = PARITY_PATTERNS[digits[0]];
+  for (let i = 0; i < 6; i++) {
+    push(parity[i] === 1 ? G_CODES[digits[i + 1]] : L_CODES[digits[i + 1]]);
+  }
+  push([0, 1, 0, 1, 0]);
+  for (let i = 0; i < 6; i++) push(R_CODES[digits[i + 7]]);
+  push([1, 0, 1]);
+
+  const width = (modules.length + quiet * 2) * scale;
+  const data = new Uint8ClampedArray(width * height).fill(255 - ink);
+
+  for (let y = 0; y < height; y++) {
+    for (const [index, module] of modules.entries()) {
+      if (module === 0) continue;
+      for (let s = 0; s < scale; s++) {
+        data[y * width + (quiet + index) * scale + s] = ink;
+      }
+    }
+  }
+
+  return { data, width, height };
+};
+
+const withCheck = (first: readonly number[]): number[] => [
+  ...first,
+  checkDigit(first)
+];
+
+/** Render a UPC-E: start guard, six digits, six-module end guard. */
+const renderUpcE = (
+  digits: readonly number[],
+  check: number,
+  scale = 3
+): GrayImage => {
+  const modules: number[] = [];
+  const push = (pattern: readonly number[]): void => {
+    for (const bit of pattern) modules.push(bit);
+  };
+
+  push([1, 0, 1]);
+  const parity = UPC_E_PARITY[check];
+  for (const [index, digit] of digits.entries()) {
+    push(parity[index] === 1 ? G_CODES[digit] : L_CODES[digit]);
+  }
+  push([0, 1, 0, 1, 0, 1]);
+
+  const quiet = 9;
+  const width = (modules.length + quiet * 2) * scale;
+  const height = 60;
+  const data = new Uint8ClampedArray(width * height).fill(255);
+
+  for (let y = 0; y < height; y++) {
+    for (const [index, module] of modules.entries()) {
+      if (module === 0) continue;
+      for (let s = 0; s < scale; s++) {
+        data[y * width + (quiet + index) * scale + s] = 0;
+      }
+    }
+  }
+
+  return { data, width, height };
+};
+
 /**
  * The EAN/UPC family, which is one symbology wearing four names.
  *
@@ -23,45 +97,6 @@ import type { GrayImage } from "../scan/types.js";
  * failure that matters is not "did not read", it is "read the wrong thing".
  */
 describe(`linear barcodes`, () => {
-  /** Render an EAN-13 exactly as the specification describes it. */
-  const render = (
-    digits: readonly number[],
-    { scale = 3, height = 60, quiet = 9, ink = 0 } = {}
-  ): GrayImage => {
-    const modules: number[] = [];
-    const push = (pattern: readonly number[]): void => {
-      for (const bit of pattern) modules.push(bit);
-    };
-
-    push([1, 0, 1]);
-    const parity = PARITY_PATTERNS[digits[0]];
-    for (let i = 0; i < 6; i++) {
-      push(parity[i] === 1 ? G_CODES[digits[i + 1]] : L_CODES[digits[i + 1]]);
-    }
-    push([0, 1, 0, 1, 0]);
-    for (let i = 0; i < 6; i++) push(R_CODES[digits[i + 7]]);
-    push([1, 0, 1]);
-
-    const width = (modules.length + quiet * 2) * scale;
-    const data = new Uint8ClampedArray(width * height).fill(255 - ink);
-
-    for (let y = 0; y < height; y++) {
-      for (const [index, module] of modules.entries()) {
-        if (module === 0) continue;
-        for (let s = 0; s < scale; s++) {
-          data[y * width + (quiet + index) * scale + s] = ink;
-        }
-      }
-    }
-
-    return { data, width, height };
-  };
-
-  const withCheck = (first: readonly number[]): number[] => [
-    ...first,
-    checkDigit(first)
-  ];
-
   const ean13 = withCheck([5, 9, 0, 1, 2, 3, 4, 1, 2, 3, 4, 5]);
   const upcA = withCheck([0, 3, 6, 0, 0, 0, 2, 9, 1, 4, 5, 2]);
 
@@ -202,41 +237,6 @@ describe(`linear barcodes`, () => {
   });
 
   describe(`uPC-E`, () => {
-    /** Render a UPC-E: start guard, six digits, six-module end guard. */
-    const renderUpcE = (
-      digits: readonly number[],
-      check: number,
-      scale = 3
-    ): GrayImage => {
-      const modules: number[] = [];
-      const push = (pattern: readonly number[]): void => {
-        for (const bit of pattern) modules.push(bit);
-      };
-
-      push([1, 0, 1]);
-      const parity = UPC_E_PARITY[check];
-      for (const [index, digit] of digits.entries()) {
-        push(parity[index] === 1 ? G_CODES[digit] : L_CODES[digit]);
-      }
-      push([0, 1, 0, 1, 0, 1]);
-
-      const quiet = 9;
-      const width = (modules.length + quiet * 2) * scale;
-      const height = 60;
-      const data = new Uint8ClampedArray(width * height).fill(255);
-
-      for (let y = 0; y < height; y++) {
-        for (const [index, module] of modules.entries()) {
-          if (module === 0) continue;
-          for (let s = 0; s < scale; s++) {
-            data[y * width + (quiet + index) * scale + s] = 0;
-          }
-        }
-      }
-
-      return { data, width, height };
-    };
-
     it(`expands the six digits into the twelve they stand for`, () => {
       // WHY: a UPC-E is not a short barcode, it is a full GTIN-12 with its
       // zeros squeezed out, and the LAST digit says where they were. Reporting

@@ -18,6 +18,7 @@ import type { HankoServer } from "./server.js";
 
 /** JSON with a status. Kept local so nothing imports a framework helper. */
 const json = (body: unknown, status = 200): Response =>
+  // oxlint-disable-next-line unicorn/prefer-response-static-json -- `body` can be the consumer's `createSession` result, typed `unknown`; Response.json throws where JSON.stringify returns undefined (an empty body), so the swap would change the token endpoint's behaviour
   new Response(JSON.stringify(body), {
     status,
     headers: {
@@ -198,14 +199,18 @@ export const createTokenHandler =
     const result = await server.poll(deviceCode);
 
     switch (result.status) {
-      case `approved`:
+      case `approved`: {
         return json(await createSession(result.subject));
-      case `slow_down`:
+      }
+      case `slow_down`: {
         return json({ error: result.error, interval: result.interval }, 400);
+      }
       case `pending`:
       case `denied`:
-      case `expired`:
+      case `expired`: {
         return json({ error: result.error }, 400);
+      }
+      // no default
     }
   };
 
@@ -260,8 +265,9 @@ export const createApprovalHandler =
     if (request.method === `POST`) {
       const params = await readParams(request);
       const userCode = params.user_code;
-      if (userCode === undefined)
+      if (userCode === undefined) {
         return json({ error: `invalid_request` }, 400);
+      }
 
       if (rateLimit && !(await rateLimit(request, userCode))) {
         return json({ error: `slow_down` }, 429);

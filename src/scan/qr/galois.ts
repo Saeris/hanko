@@ -25,7 +25,7 @@
  * polynomial gives a different (valid, but incompatible) field, and every
  * codeword would decode to noise.
  */
-const PRIMITIVE = 0x11d;
+const PRIMITIVE = 0x1_1d;
 
 /** `EXP[i]` is the generator raised to `i`. Doubled so callers can skip a modulo. */
 const EXP = new Uint8Array(512);
@@ -40,7 +40,7 @@ const LOG = new Uint8Array(256);
     // Multiply by the generator (2), reducing modulo the field polynomial
     // whenever the result would exceed one byte.
     x <<= 1;
-    if (x & 0x100) x ^= PRIMITIVE;
+    if (x & 0x1_00) x ^= PRIMITIVE;
   }
   // The second half repeats the first, so `EXP[a + b]` is valid for any two
   // logarithms without wrapping the index by hand.

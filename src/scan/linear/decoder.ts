@@ -276,11 +276,11 @@ export const createLinearDecoder = ({
       // more faithful on a flat printed label, and a swept threshold covers
       // the images where neither is right. Ordered cheapest first.
       const passes = [
-        () => binarize(image),
-        () => binarizeGlobal(image),
-        () => binarizeAt(image, 100),
-        () => binarizeAt(image, 140),
-        () => binarizeAt(image, 180),
+        (): BitMatrix => binarize(image),
+        (): BitMatrix => binarizeGlobal(image),
+        (): BitMatrix => binarizeAt(image, 100),
+        (): BitMatrix => binarizeAt(image, 140),
+        (): BitMatrix => binarizeAt(image, 180),
         // Sideways, last. Someone photographing a bottle holds it whichever
         // way is comfortable, and a barcode running down the frame has no
         // horizontal row crossing all of it — transposing turns its columns
@@ -290,13 +290,13 @@ export const createLinearDecoder = ({
         // blurry one, which understates it: these are photographs taken to
         // BE a barcode dataset, so they are almost all upright. A phone in a
         // shop is not so tidy.
-        () => transpose(binarize(image)),
+        (): BitMatrix => transpose(binarize(image)),
         // Averaged down its columns, which is the one filter that helps a
         // defocused barcode. See `averageColumns`: a barcode is constant
         // vertically, so this averages repeated measurements of the same bar
         // rather than smearing neighbouring ones together. Worth 3 points on
         // the corpus's blurry half; last because it is a full extra pass.
-        () => binarize(averageColumns(image))
+        (): BitMatrix => binarize(averageColumns(image))
       ];
 
       for (const prepare of passes) {

@@ -254,7 +254,7 @@ const decodeUpcE = (
 
     // Two things must agree: the check digit the parity claimed, and the one
     // the expanded digits compute to. A coincidence rarely satisfies both.
-    if (full[full.length - 1] !== check) continue;
+    if (full.at(-1) !== check) continue;
     if (!isValid(full)) continue;
 
     return {
@@ -359,7 +359,7 @@ const decodeFrom = (
       perSide === 6
         ? // The thirteenth digit is not drawn: it is which parity pattern the
           // left half used. A pattern that matches none is not an EAN-13.
-          (() => {
+          ((): number[] | null => {
             const first = PARITY_PATTERNS.findIndex((pattern) =>
               pattern.every((bit, index) => bit === parities[index])
             );
@@ -431,7 +431,7 @@ export const decodeRow = (
       ? runs
       : // Reversed, with positions rewritten so a match still reports where it
         // sits in the image rather than where it sat in the reversed array.
-        [...runs].reverse().map((run) => ({
+        runs.toReversed().map((run) => ({
           ...run,
           start: matrix.width - run.start - run.length
         }));

@@ -73,14 +73,21 @@ export const serveDecoder = (
   const decoder = createQrDecoder(options);
 
   const handle = (payload: unknown): void => {
+    // The assertions below are kept as they were: replacing them with type
+    // guards would change which messages this handler accepts, and the
+    // checks on `frame` are what actually filter untyped input.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see above
     const request = payload as DecodeRequest | { data?: DecodeRequest };
     // A DOM MessageEvent carries the payload on `.data`; a Node message is
     // the payload itself.
     const frame =
       `data` in request && typeof request.data === `object`
-        ? (request.data as DecodeRequest)
-        : (request as DecodeRequest);
+        ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see above
+          (request.data as DecodeRequest)
+        : // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see above
+          (request as DecodeRequest);
 
+    // oxlint-disable-next-line typescript/no-unnecessary-condition -- `frame` comes from untyped input; the static type is only what the assertions above claim
     if (frame === null || typeof frame !== `object` || !(`id` in frame)) return;
 
     const started = Date.now();

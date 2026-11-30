@@ -75,7 +75,7 @@ if (isMainThread) {
   const entries = [];
   for (const category of categories) {
     const files = (await readdir(join(ROOT, category))).filter((f) =>
-      /\.(jpg|png)$/i.test(f)
+      /\.(?:jpg|png)$/i.test(f)
     );
     for (const file of files) {
       entries.push({ category, path: join(ROOT, category, file) });
@@ -102,7 +102,7 @@ if (isMainThread) {
     shards.map(
       (files) =>
         new Promise((resolve, reject) => {
-          const worker = new Worker(fileURLToPath(import.meta.url), {
+          const worker = new Worker(import.meta.filename, {
             workerData: { files, budget, maxWidth }
           });
           worker.on("message", resolve);
@@ -119,7 +119,9 @@ if (isMainThread) {
     }
   }
 
-  const rows = [...tallies.entries()].sort((a, b) => b[1].total - a[1].total);
+  const rows = [...tallies.entries()].toSorted(
+    (a, b) => b[1].total - a[1].total
+  );
   let total = 0;
   let read = 0;
 

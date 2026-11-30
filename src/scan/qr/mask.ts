@@ -97,6 +97,7 @@ export const isValidMask = (mask: number): boolean =>
 /** Apply mask `mask` at `(x, y)`. Its own inverse, so this both masks and unmasks. */
 export const shouldFlip = (mask: number, x: number, y: number): boolean => {
   const pattern = MASK_PATTERNS[mask];
+  // oxlint-disable-next-line typescript/no-unnecessary-condition -- out-of-range index at runtime; the type omits `undefined` because `noUncheckedIndexedAccess` is off
   if (pattern === undefined) throw new Error(`Unknown mask pattern ${mask}`);
   return pattern(y, x);
 };

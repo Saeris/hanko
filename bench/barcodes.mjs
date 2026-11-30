@@ -104,7 +104,7 @@ if (isMainThread) {
   const entries = [];
   for (const set of sets) {
     const files = (await readdir(join(ROOT, set))).filter((f) =>
-      /\.(jpg|png)$/i.test(f)
+      /\.(?:jpg|png)$/i.test(f)
     );
     for (const file of files) {
       entries.push({ set, path: join(ROOT, set, file) });
@@ -124,7 +124,7 @@ if (isMainThread) {
     shards.map(
       (files) =>
         new Promise((resolve, reject) => {
-          const worker = new Worker(fileURLToPath(import.meta.url), {
+          const worker = new Worker(import.meta.filename, {
             workerData: { files, budget, maxWidth }
           });
           worker.on(`message`, resolve);

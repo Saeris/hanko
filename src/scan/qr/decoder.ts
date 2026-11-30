@@ -356,16 +356,16 @@ const decodeBinarized = (
   // `perspective` 18 of 26 against four points' 4, `nominal` 60 of 109
   // against 38, and `glare` 9 of 31 against 3.
   if (decoded === null) {
-    const candidates = [size, size - 4, size + 4];
+    const sizeCandidates = [size, size - 4, size + 4];
     // Counting timing transitions does not divide by anything, so it survives
     // the foreshortening that defeats the span estimate. Tried after it rather
     // than instead of it: the span estimate is right far more often, and
     // sweeping scan lines to find the timing row is not free.
-    if (measured !== null && !candidates.includes(measured)) {
-      candidates.push(measured);
+    if (measured !== null && !sizeCandidates.includes(measured)) {
+      sizeCandidates.push(measured);
     }
 
-    for (const candidateSize of candidates) {
+    for (const candidateSize of sizeCandidates) {
       if (candidateSize < 21 || candidateSize > 177) continue;
 
       const fitted = transformFromOutlines(matrix, finders, candidateSize);
@@ -526,7 +526,7 @@ const decodeBinarized = (
   // codeword the decoder is TOLD about costs one check symbol instead of two.
   // Measured against a synthetic blob on a version 3 symbol at ecM, 15% of the
   // area decodes 0% of the time as errors and 100% as erasures.
-  if (decoded === null && sampled !== null) {
+  if (decoded === null) {
     const unreliable = unreadableModules(image, transform, size);
     // Only worth a second decode when something actually looks unreadable.
     if (unreliable.some((flag) => flag === 1)) {
@@ -589,6 +589,50 @@ const decodeBinarized = (
     cornerPoints: corners
   };
 };
+
+/**
+ * Re-run with the binarizer's block grid shifted half a block.
+ *
+ * Local binarization divides the image into a fixed grid anchored at the
+ * origin, so a symbol's position RELATIVE TO THAT GRID changes how it
+ * binarizes — two photographs of the same code, differing only in framing,
+ * can produce different modules. zxing-cpp hit this exactly: its issue #966
+ * reports a symbol detected at one position and not another, and the
+ * maintainer traced it to "some arbitrary 8x8 grid related to the inner
+ * workings of the binarization algorithm... just one pixel difference after
+ * binarization".
+ *
+ * Measured here, one in nine decodable images is sensitive to a few pixels
+ * of translation. Offsetting the image by half a block moves every block
+ * boundary onto different pixels, so a symbol that straddled one badly no
+ * longer does.
+ */
+const shifted = (image: GrayImage): GrayImage => {
+  const offset = 4;
+  const width = image.width - offset;
+  const height = image.height - offset;
+  if (width < 21 || height < 21) return image;
+
+  const data = new Uint8ClampedArray(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      data[y * width + x] =
+        image.data[(y + offset) * image.width + x + offset]!;
+    }
+  }
+  return { data, width, height };
+};
+
+// Only the run-length scan, deliberately. Blob detection floods every
+// dark region and costs 372ms on a 12-megapixel frame; running it here
+// would spend that on frames containing nothing, which is the case this
+// exit exists to make cheap. A symbol that only the blob detector can
+// see is lost — an acceptable trade, since the run-length scan finds
+// SOMETHING in all but 24 of the 718 corpus images, and this gate needs
+// only one candidate anywhere to let the full ladder proceed.
+const hasCandidate = (candidate: GrayImage): boolean =>
+  findFinderPatterns(binarize(candidate)).length > 0 ||
+  findFinderPatterns(binarize(candidate, { invert: true })).length > 0;
 
 /**
  * Create a QR decoder.
@@ -685,23 +729,8 @@ export const createQrDecoder = ({
     return null;
   };
 
-  /**
-   * Re-run with the binarizer's block grid shifted half a block.
-   *
-   * Local binarization divides the image into a fixed grid anchored at the
-   * origin, so a symbol's position RELATIVE TO THAT GRID changes how it
-   * binarizes — two photographs of the same code, differing only in framing,
-   * can produce different modules. zxing-cpp hit this exactly: its issue #966
-   * reports a symbol detected at one position and not another, and the
-   * maintainer traced it to "some arbitrary 8x8 grid related to the inner
-   * workings of the binarization algorithm... just one pixel difference after
-   * binarization".
-   *
-   * Measured here, one in nine decodable images is sensitive to a few pixels
-   * of translation. Offsetting the image by half a block moves every block
-   * boundary onto different pixels, so a symbol that straddled one badly no
-   * longer does.
-   */
+  const located = new Map<GrayImage, FinderTriple | null>();
+
   /**
    * Locate the symbol and resample it square, or `null` if it cannot be found.
    *
@@ -733,8 +762,6 @@ export const createQrDecoder = ({
     return finders;
   };
 
-  const located = new Map<GrayImage, FinderTriple | null>();
-
   const rectifyUpright = (image: GrayImage): GrayImage | null => {
     const finders = locateOnce(image);
     if (finders === null) return null;
@@ -743,22 +770,6 @@ export const createQrDecoder = ({
     if (size === null) return null;
 
     return rectifySymbol(image, finders, size, 8);
-  };
-
-  const shifted = (image: GrayImage): GrayImage => {
-    const offset = 4;
-    const width = image.width - offset;
-    const height = image.height - offset;
-    if (width < 21 || height < 21) return image;
-
-    const data = new Uint8ClampedArray(width * height);
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        data[y * width + x] =
-          image.data[(y + offset) * image.width + x + offset]!;
-      }
-    }
-    return { data, width, height };
   };
 
   return {
@@ -792,17 +803,6 @@ export const createQrDecoder = ({
         2,
         Math.round(Math.min(image.width, image.height) / 500)
       );
-
-      // Only the run-length scan, deliberately. Blob detection floods every
-      // dark region and costs 372ms on a 12-megapixel frame; running it here
-      // would spend that on frames containing nothing, which is the case this
-      // exit exists to make cheap. A symbol that only the blob detector can
-      // see is lost — an acceptable trade, since the run-length scan finds
-      // SOMETHING in all but 24 of the 718 corpus images, and this gate needs
-      // only one candidate anywhere to let the full ladder proceed.
-      const hasCandidate = (candidate: GrayImage): boolean =>
-        findFinderPatterns(binarize(candidate)).length > 0 ||
-        findFinderPatterns(binarize(candidate, { invert: true })).length > 0;
 
       // Run on a downscaled copy when the frame is large enough to spare it.
       //

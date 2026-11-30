@@ -137,7 +137,7 @@ export const describeGtin = (value: string): GtinPrefix | null => {
   const padded = value.length === 12 ? `0${value}` : value;
 
   // Longest first, so `02` wins over `0` and `978` over a shorter block.
-  const sorted = [...BLOCKS].sort(
+  const sorted = BLOCKS.toSorted(
     ([first], [second]) => second.length - first.length
   );
 

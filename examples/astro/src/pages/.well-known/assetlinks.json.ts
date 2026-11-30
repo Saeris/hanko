@@ -6,10 +6,8 @@ import { digitalAssetLinks } from "@saeris/hanko";
 // A local-only fingerprint is why app links commonly work in debug and break
 // after release.
 export const GET: APIRoute = () =>
-  new Response(
-    JSON.stringify(
-      digitalAssetLinks(`gg.saeris.hanko.example`, [`AA:BB:CC:DD:EE:FF`])
-    ),
+  Response.json(
+    digitalAssetLinks(`gg.saeris.hanko.example`, [`AA:BB:CC:DD:EE:FF`]),
     {
       headers: {
         "content-type": `application/json`,

@@ -27,7 +27,7 @@ import { Polynomial } from "./polynomial.js";
 export class ReedSolomonError extends Error {
   constructor(message: string) {
     super(message);
-    this.name = `ReedSolomonError`;
+    this.name = "ReedSolomonError";
   }
 }
 

@@ -51,6 +51,7 @@ export const hanko = new HankoServer({
     // Visible in the terminal running `astro dev`, so the flow can be followed
     // across three devices without a debugger attached to any of them.
     onTransition: (from, to, grant): void => {
+      // oxlint-disable-next-line no-console -- the demo logs transitions to the `astro dev` terminal on purpose (see above); it has no logger
       console.log(`[hanko] ${grant.user_code}: ${from} → ${to}`);
     }
   }
@@ -104,6 +105,28 @@ export const originOf = (request: Request, url: URL): string => {
   return `${proto === undefined || proto.length === 0 ? `https` : proto}://${host}`;
 };
 
+const isGrant = (value: unknown): value is DeviceAuthorizationResponse =>
+  typeof value === `object` &&
+  value !== null &&
+  `device_code` in value &&
+  typeof value.device_code === `string` &&
+  `user_code` in value &&
+  typeof value.user_code === `string`;
+
+/** Parse the grant cookie, tolerating anything that is not a grant. */
+const readGrantCookie = (
+  raw: string | undefined
+): DeviceAuthorizationResponse | undefined => {
+  if (raw === undefined) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isGrant(parsed) ? parsed : undefined;
+  } catch {
+    // Not JSON at all. Treated the same as absent.
+    return undefined;
+  }
+};
+
 /**
  * Reuse this browser's grant across reloads, or create one.
  *
@@ -150,28 +173,6 @@ export const resumeOrCreateGrant = async ({
     maxAge: grant.expires_in
   });
   return grant;
-};
-
-const isGrant = (value: unknown): value is DeviceAuthorizationResponse =>
-  typeof value === `object` &&
-  value !== null &&
-  `device_code` in value &&
-  typeof value.device_code === `string` &&
-  `user_code` in value &&
-  typeof value.user_code === `string`;
-
-/** Parse the grant cookie, tolerating anything that is not a grant. */
-const readGrantCookie = (
-  raw: string | undefined
-): DeviceAuthorizationResponse | undefined => {
-  if (raw === undefined) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return isGrant(parsed) ? parsed : undefined;
-  } catch {
-    // Not JSON at all. Treated the same as absent.
-    return undefined;
-  }
 };
 
 /**
