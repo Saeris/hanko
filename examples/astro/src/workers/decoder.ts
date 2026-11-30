@@ -47,9 +47,13 @@ interface Frame {
   readonly height: number;
 }
 
-self.addEventListener(`message`, (event: MessageEvent<Frame>) => {
+/** Messages arrive untyped; only an object carrying an `id` is treated as a frame. */
+const isFrame = (value: unknown): value is Frame =>
+  typeof value === `object` && value !== null && `id` in value;
+
+self.addEventListener(`message`, (event: MessageEvent<unknown>) => {
   const frame = event.data;
-  if (frame === null || typeof frame !== `object` || !(`id` in frame)) return;
+  if (!isFrame(frame)) return;
 
   const started = Date.now();
   const result = decode({

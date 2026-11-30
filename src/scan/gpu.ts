@@ -186,17 +186,18 @@ export const createGpuScorer = async (): Promise<GpuScorer | null> => {
 
   // Narrowed through a runtime check rather than a cast: `navigator.gpu` is
   // absent on every server runtime and on older browsers.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- WebGPU is not in this project's type libs; the value is checked at runtime on the next line
   const gpu: unknown = (navigator as unknown as { gpu?: unknown }).gpu;
   if (typeof gpu !== `object` || gpu === null) return null;
 
-  const adapter = await (
-    gpu as { requestAdapter: () => Promise<unknown> }
-  ).requestAdapter();
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- untyped WebGPU object, already checked to be a non-null object
+  const webGpu = gpu as { requestAdapter: () => Promise<unknown> };
+  const adapter = await webGpu.requestAdapter();
   if (adapter === null || typeof adapter !== `object`) return null;
 
-  const device = await (
-    adapter as { requestDevice: () => Promise<GpuDeviceLike> }
-  ).requestDevice();
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- untyped WebGPU adapter, already checked to be a non-null object
+  const gpuAdapter = adapter as { requestDevice: () => Promise<GpuDeviceLike> };
+  const device = await gpuAdapter.requestDevice();
 
   const module = device.createShaderModule({ code: SHADER });
   const pipeline = device.createComputePipeline({

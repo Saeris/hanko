@@ -51,6 +51,7 @@ export const hanko = new HankoServer({
     // Visible in the terminal running `astro dev`, so the flow can be followed
     // across three devices without a debugger attached to any of them.
     onTransition: (from, to, grant): void => {
+      // oxlint-disable-next-line no-console -- the demo logs transitions to the `astro dev` terminal on purpose (see above); it has no logger
       console.log(`[hanko] ${grant.user_code}: ${from} → ${to}`);
     }
   }

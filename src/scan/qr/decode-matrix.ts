@@ -93,6 +93,7 @@ export const decodeMatrix = (
     const layout = interleaveMap(structure);
     for (const codeword of damagedCodewords) {
       const slot = layout[codeword];
+      // oxlint-disable-next-line typescript/no-unnecessary-condition -- out-of-range index at runtime; the type omits `undefined` because `noUncheckedIndexedAccess` is off
       if (slot !== undefined) erasures[slot[0]].push(slot[1]);
     }
   }

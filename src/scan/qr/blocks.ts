@@ -36,6 +36,9 @@ export interface BlockStructure {
   readonly group2?: { readonly blocks: number; readonly dataCodewords: number };
 }
 
+/** `[ecPerBlock, group1Blocks, group1Data, group2Blocks?, group2Data?]` */
+type BlockRow = readonly [number, number, number, number?, number?];
+
 /**
  * Block layouts, from ISO/IEC 18004 Table 13-22.
  *
@@ -50,7 +53,7 @@ export interface BlockStructure {
  * capacity, which catches any transcription error.
  */
 const BLOCK_TABLE: Readonly<
-  Record<number, Readonly<Record<ErrorCorrectionLevel, readonly number[]>>>
+  Partial<Record<number, Readonly<Record<ErrorCorrectionLevel, BlockRow>>>>
 > = {
   1: { L: [7, 1, 19], M: [10, 1, 16], Q: [13, 1, 13], H: [17, 1, 9] },
   2: { L: [10, 1, 34], M: [16, 1, 28], Q: [22, 1, 22], H: [28, 1, 16] },
@@ -277,13 +280,7 @@ export const blockStructure = (
   const entry = BLOCK_TABLE[version]?.[level];
   if (entry === undefined) return null;
 
-  const [errorCodewordsPerBlock, blocks1, data1, blocks2, data2] = entry as [
-    number,
-    number,
-    number,
-    number?,
-    number?
-  ];
+  const [errorCodewordsPerBlock, blocks1, data1, blocks2, data2] = entry;
 
   return {
     errorCodewordsPerBlock,

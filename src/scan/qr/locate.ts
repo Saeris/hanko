@@ -671,7 +671,7 @@ export const withClearance = (
  * combinations before the geometry is examined.
  */
 const scoreTriple = (triple: readonly FinderPattern[]): number | null => {
-  const [a, b, c] = triple as [FinderPattern, FinderPattern, FinderPattern];
+  const [a, b, c] = triple;
 
   // Three finders of one symbol are the same size. A candidate that is twice
   // its neighbours is an alignment pattern or unrelated texture.
@@ -690,7 +690,7 @@ const scoreTriple = (triple: readonly FinderPattern[]): number | null => {
     Math.hypot(a.center.x - c.center.x, a.center.y - c.center.y)
   ].toSorted((first, second) => first - second);
 
-  const [leg1, leg2, hypotenuse] = sides as [number, number, number];
+  const [leg1, leg2, hypotenuse] = sides;
   if (leg1 <= 0) return null;
 
   // Legs far enough apart in length are not a QR at any angle.
@@ -772,7 +772,7 @@ export const orientFinders = (
 ): FinderTriple | null => {
   if (patterns.length !== 3) return null;
 
-  const [a, b, c] = patterns as [FinderPattern, FinderPattern, FinderPattern];
+  const [a, b, c] = patterns;
   const sides = [
     { corner: c, length: distanceSquared(a.center, b.center) },
     { corner: a, length: distanceSquared(b.center, c.center) },
@@ -787,7 +787,7 @@ export const orientFinders = (
   const others = patterns.filter((pattern) => pattern !== topLeft);
   if (others.length !== 2) return null;
 
-  const [first, second] = others as [FinderPattern, FinderPattern];
+  const [first, second] = others;
 
   // Cross product of the two arms. Its sign says whether `first` is clockwise
   // or anticlockwise from `second` about the corner, which is exactly the

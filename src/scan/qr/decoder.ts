@@ -526,7 +526,7 @@ const decodeBinarized = (
   // codeword the decoder is TOLD about costs one check symbol instead of two.
   // Measured against a synthetic blob on a version 3 symbol at ecM, 15% of the
   // area decodes 0% of the time as errors and 100% as erasures.
-  if (decoded === null && sampled !== null) {
+  if (decoded === null) {
     const unreliable = unreadableModules(image, transform, size);
     // Only worth a second decode when something actually looks unreadable.
     if (unreliable.some((flag) => flag === 1)) {

@@ -88,6 +88,7 @@ export const bottomRightAlignmentPosition = (
   version: number
 ): number | null => {
   const centers = ALIGNMENT_CENTERS[version];
+  // oxlint-disable-next-line typescript/no-unnecessary-condition -- out-of-range index at runtime; the type omits `undefined` because `noUncheckedIndexedAccess` is off
   if (centers === undefined || centers.length === 0) return null;
 
   // The last coordinate is nearest the bottom-right corner. Both axes use the
@@ -301,6 +302,7 @@ export const locateAlignmentGrid = (
   positions: readonly number[];
 } | null => {
   const centers = ALIGNMENT_CENTERS[version];
+  // oxlint-disable-next-line typescript/no-unnecessary-condition -- out-of-range index at runtime; the type omits `undefined` because `noUncheckedIndexedAccess` is off
   if (centers === undefined || centers.length < 2) return null;
 
   const span = size - 7;

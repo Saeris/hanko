@@ -223,6 +223,7 @@ export const createWorkerScanner = (
     if (body === null || typeof body !== `object`) return;
     if (!(`id` in body) || typeof body.id !== `number`) return;
 
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `id` is checked above; `result` is the worker's own reply and is passed through unchecked, as before
     const response = body as { id: number; result: DecodedSymbol | null };
     const resolve = pending.get(response.id);
     if (resolve === undefined) return;
