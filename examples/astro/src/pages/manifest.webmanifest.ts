@@ -5,8 +5,8 @@ import { pwaLaunchHandler } from "@saeris/hanko";
 // — the fragment is small, but it is the difference between a scanned link
 // reusing the open window and stacking a second one behind it.
 export const GET: APIRoute = () =>
-  new Response(
-    JSON.stringify({
+  Response.json(
+    {
       name: `hanko demo`,
       short_name: `hanko`,
       start_url: `/`,
@@ -15,6 +15,6 @@ export const GET: APIRoute = () =>
       theme_color: `#160c1e`,
       icons: [],
       ...pwaLaunchHandler()
-    }),
+    },
     { headers: { "content-type": `application/manifest+json` } }
   );

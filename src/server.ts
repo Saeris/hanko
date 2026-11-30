@@ -246,6 +246,7 @@ export class HankoServer {
         await this.#store.update(grant.toJSON());
         return { status: `pending`, error: `authorization_pending` };
       }
+      // no default
     }
   }
 

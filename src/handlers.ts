@@ -18,6 +18,7 @@ import type { HankoServer } from "./server.js";
 
 /** JSON with a status. Kept local so nothing imports a framework helper. */
 const json = (body: unknown, status = 200): Response =>
+  // oxlint-disable-next-line unicorn/prefer-response-static-json -- `body` can be the consumer's `createSession` result, typed `unknown`; Response.json throws where JSON.stringify returns undefined (an empty body), so the swap would change the token endpoint's behaviour
   new Response(JSON.stringify(body), {
     status,
     headers: {
@@ -209,6 +210,7 @@ export const createTokenHandler =
       case `expired`: {
         return json({ error: result.error }, 400);
       }
+      // no default
     }
   };
 

@@ -46,7 +46,7 @@ describe(`reed-Solomon`, () => {
       const damaged = [...block];
       for (let i = 0; i < errorCount; i++) {
         // Spread the damage out; adjacent errors are an easier case.
-        damaged[i * 4] = damaged[i * 4] ^ 0xff;
+        damaged[i * 4] ^= 0xff;
       }
 
       expect(decode(damaged, 10)).toEqual(data);
@@ -62,7 +62,7 @@ describe(`reed-Solomon`, () => {
 
     for (let position = 0; position < block.length; position++) {
       const damaged = [...block];
-      damaged[position] = damaged[position] ^ 0x5a;
+      damaged[position] ^= 0x5a;
 
       expect(decode(damaged, 10)).toEqual(data);
     }
@@ -84,7 +84,7 @@ describe(`reed-Solomon`, () => {
       const damaged = [...block];
 
       for (let i = 0; i < Math.floor(checkCount / 2); i++) {
-        damaged[i * 2] = damaged[i * 2] ^ 0x3c;
+        damaged[i * 2] ^= 0x3c;
       }
 
       expect(decode(damaged, checkCount)).toEqual(data);
@@ -114,7 +114,7 @@ describe(`reed-Solomon`, () => {
     const block = encode(data, 10);
 
     const damaged = [...block];
-    for (let i = 0; i < 9; i++) damaged[i] = damaged[i] ^ 0xff;
+    for (let i = 0; i < 9; i++) damaged[i] ^= 0xff;
 
     let result: number[] | null = null;
     try {
@@ -157,7 +157,7 @@ describe(`reed-Solomon`, () => {
         const positions: number[] = [];
         for (let i = 0; i < count; i++) {
           positions.push(i * 2);
-          damaged[i * 2] = damaged[i * 2] ^ 0x5a;
+          damaged[i * 2] ^= 0x5a;
         }
         return { block: damaged, positions };
       };
@@ -189,7 +189,7 @@ describe(`reed-Solomon`, () => {
         const positions: number[] = [];
         for (let i = 0; i < erasureCount; i++) {
           positions.push(i);
-          damaged[i] = damaged[i] ^ 0x33;
+          damaged[i] ^= 0x33;
         }
         // Two more the decoder is NOT told about.
         damaged[20] ^= 0x77;

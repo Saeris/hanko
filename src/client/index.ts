@@ -283,6 +283,7 @@ export class DeviceAuthClient {
       case `polling`: {
         return { status: `aborted` };
       }
+      // no default
     }
   }
 }

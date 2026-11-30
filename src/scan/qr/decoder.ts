@@ -356,16 +356,16 @@ const decodeBinarized = (
   // `perspective` 18 of 26 against four points' 4, `nominal` 60 of 109
   // against 38, and `glare` 9 of 31 against 3.
   if (decoded === null) {
-    const candidates = [size, size - 4, size + 4];
+    const sizeCandidates = [size, size - 4, size + 4];
     // Counting timing transitions does not divide by anything, so it survives
     // the foreshortening that defeats the span estimate. Tried after it rather
     // than instead of it: the span estimate is right far more often, and
     // sweeping scan lines to find the timing row is not free.
-    if (measured !== null && !candidates.includes(measured)) {
-      candidates.push(measured);
+    if (measured !== null && !sizeCandidates.includes(measured)) {
+      sizeCandidates.push(measured);
     }
 
-    for (const candidateSize of candidates) {
+    for (const candidateSize of sizeCandidates) {
       if (candidateSize < 21 || candidateSize > 177) continue;
 
       const fitted = transformFromOutlines(matrix, finders, candidateSize);

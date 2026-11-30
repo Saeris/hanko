@@ -9,12 +9,9 @@ import { appleAppSiteAssociation } from "@saeris/hanko";
 // universal link opens the Expo app instead of this page — no change to the
 // QR, which already encodes the https URL.
 export const GET: APIRoute = () =>
-  new Response(
-    JSON.stringify(appleAppSiteAssociation([`TEAMID.gg.saeris.hanko.example`])),
-    {
-      headers: {
-        "content-type": `application/json`,
-        "cache-control": `public, max-age=3600`
-      }
+  Response.json(appleAppSiteAssociation([`TEAMID.gg.saeris.hanko.example`]), {
+    headers: {
+      "content-type": `application/json`,
+      "cache-control": `public, max-age=3600`
     }
-  );
+  });

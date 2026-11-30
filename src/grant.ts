@@ -181,6 +181,7 @@ export class Grant {
         this.#hooks.onRedeemed?.(this.#subject ?? ``, snapshot);
         break;
       }
+      // no default
     }
 
     return true;

@@ -121,5 +121,5 @@ export const generateDeviceCode = (): string => {
   return btoa(binary)
     .replaceAll("+", `-`)
     .replaceAll("/", `_`)
-    .replace(/=+$/u, ``);
+    .replace(/[=]+$/u, ``);
 };

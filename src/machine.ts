@@ -231,6 +231,7 @@ export const pollContextTransition = (
     case `ABORT`: {
       return context;
     }
+    // no default
   }
 };
 
