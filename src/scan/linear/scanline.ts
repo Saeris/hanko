@@ -359,7 +359,7 @@ const decodeFrom = (
       perSide === 6
         ? // The thirteenth digit is not drawn: it is which parity pattern the
           // left half used. A pattern that matches none is not an EAN-13.
-          (() => {
+          ((): number[] | null => {
             const first = PARITY_PATTERNS.findIndex((pattern) =>
               pattern.every((bit, index) => bit === parities[index])
             );
