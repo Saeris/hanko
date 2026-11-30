@@ -198,14 +198,17 @@ export const createTokenHandler =
     const result = await server.poll(deviceCode);
 
     switch (result.status) {
-      case `approved`:
+      case `approved`: {
         return json(await createSession(result.subject));
-      case `slow_down`:
+      }
+      case `slow_down`: {
         return json({ error: result.error, interval: result.interval }, 400);
+      }
       case `pending`:
       case `denied`:
-      case `expired`:
+      case `expired`: {
         return json({ error: result.error }, 400);
+      }
     }
   };
 
@@ -260,8 +263,9 @@ export const createApprovalHandler =
     if (request.method === `POST`) {
       const params = await readParams(request);
       const userCode = params.user_code;
-      if (userCode === undefined)
+      if (userCode === undefined) {
         return json({ error: `invalid_request` }, 400);
+      }
 
       if (rateLimit && !(await rateLimit(request, userCode))) {
         return json({ error: `slow_down` }, 429);

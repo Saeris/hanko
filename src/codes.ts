@@ -77,8 +77,9 @@ export const generateUserCode = ({
   groupSize = 4
 }: UserCodeOptions = {}): string => {
   if (length < 1) throw new RangeError(`user code length must be >= 1`);
-  if (alphabet.length < 2)
+  if (alphabet.length < 2) {
     throw new RangeError(`alphabet needs >= 2 characters`);
+  }
 
   let code = ``;
   for (let i = 0; i < length; i++) code += alphabet[unbiasedIndex(alphabet)];
@@ -104,7 +105,7 @@ export const generateUserCode = ({
  * display format used.
  */
 export const normalizeUserCode = (input: string): string =>
-  input.replace(/[^a-zA-Z0-9]/gu, ``).toUpperCase();
+  input.replaceAll(/[^a-zA-Z0-9]/gu, ``).toUpperCase();
 
 /**
  * Generate a `device_code`: 256 bits, base64url, no padding.
@@ -118,7 +119,7 @@ export const generateDeviceCode = (): string => {
   let binary = ``;
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary)
-    .replace(/\+/gu, `-`)
-    .replace(/\//gu, `_`)
+    .replaceAll("+", `-`)
+    .replaceAll("/", `_`)
     .replace(/=+$/u, ``);
 };

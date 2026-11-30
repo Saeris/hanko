@@ -52,6 +52,7 @@ export interface ChallengeStrategy<TPrompt = unknown, TAnswer = unknown> {
 export const noChallenge = (): ChallengeStrategy<null, void> => ({
   kind: `none`,
   present: () => null,
+  // oxlint-disable-next-line unicorn/no-useless-promise-resolve-reject -- dropping Promise.resolve leaves an async function with no await, which `@typescript-eslint/require-await` rejects; `promise-function-async` rejects dropping `async`
   verify: async () => Promise.resolve({ ok: true })
 });
 
@@ -69,6 +70,7 @@ export const codeEntryChallenge = (): ChallengeStrategy<
   kind: `code-entry`,
   present: () => ({ kind: `code-entry` }),
   verify: async (answer, userCode) =>
+    // oxlint-disable-next-line unicorn/no-useless-promise-resolve-reject -- conflicts with `@typescript-eslint/require-await` and `promise-function-async`; see noChallenge
     Promise.resolve(
       // Normalized on both sides: the user is retyping from a screen, so
       // spacing, case, and the separator must not matter.
@@ -121,6 +123,7 @@ export const tripletChallenge = ({
     return { kind: `triplet`, choices: shuffle([...choices]) };
   },
   verify: async (answer, userCode) =>
+    // oxlint-disable-next-line unicorn/no-useless-promise-resolve-reject -- conflicts with `@typescript-eslint/require-await` and `promise-function-async`; see noChallenge
     Promise.resolve(
       normalizeUserCode(answer) === normalizeUserCode(userCode)
         ? { ok: true }

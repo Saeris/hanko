@@ -102,7 +102,7 @@ if (isMainThread) {
     shards.map(
       (files) =>
         new Promise((resolve, reject) => {
-          const worker = new Worker(fileURLToPath(import.meta.url), {
+          const worker = new Worker(import.meta.filename, {
             workerData: { files, budget, maxWidth }
           });
           worker.on("message", resolve);

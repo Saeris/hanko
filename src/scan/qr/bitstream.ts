@@ -50,16 +50,21 @@ const countBits = (mode: number, version: number): number => {
   const tier = version <= 9 ? 0 : version <= 26 ? 1 : 2;
 
   switch (mode) {
-    case MODE.numeric:
+    case MODE.numeric: {
       return [10, 12, 14][tier];
-    case MODE.alphanumeric:
+    }
+    case MODE.alphanumeric: {
       return [9, 11, 13][tier];
-    case MODE.byte:
+    }
+    case MODE.byte: {
       return [8, 16, 16][tier];
-    case MODE.kanji:
+    }
+    case MODE.kanji: {
       return [8, 10, 12][tier];
-    default:
+    }
+    default: {
       return 0;
+    }
   }
 };
 

@@ -165,18 +165,22 @@ export class Grant {
     this.#hooks.onTransition?.(from, to, snapshot);
 
     switch (event.type) {
-      case `APPROVE`:
+      case `APPROVE`: {
         this.#hooks.onApproved?.(event.subject, snapshot);
         break;
-      case `DENY`:
+      }
+      case `DENY`: {
         this.#hooks.onDenied?.(snapshot);
         break;
-      case `EXPIRE`:
+      }
+      case `EXPIRE`: {
         this.#hooks.onExpired?.(snapshot);
         break;
-      case `REDEEM`:
+      }
+      case `REDEEM`: {
         this.#hooks.onRedeemed?.(this.#subject ?? ``, snapshot);
         break;
+      }
     }
 
     return true;

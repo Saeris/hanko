@@ -157,7 +157,7 @@ export const parseScannedCode = (
     const segments = url.pathname.split(`/`).filter(Boolean);
     if (segments.length < 2) return null;
 
-    const segment = segments[segments.length - 1];
+    const segment = segments.at(-1)!;
     return { userCode: segment, verificationUri: url.toString() };
   } catch {
     // Not a URL. Treat it as a bare code, but only if it could plausibly be

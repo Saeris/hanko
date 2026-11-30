@@ -92,7 +92,7 @@ export const bottomRightAlignmentPosition = (
 
   // The last coordinate is nearest the bottom-right corner. Both axes use the
   // same value, since the pattern grid is symmetric.
-  return centers[centers.length - 1] ?? null;
+  return centers.at(-1) ?? null;
 };
 
 const bitAt = (matrix: BitMatrix, x: number, y: number): number => {

@@ -217,13 +217,15 @@ export class HankoServer {
     if (!grant) return { status: `expired`, error: `expired_token` };
 
     switch (grant.state) {
-      case `denied`:
+      case `denied`: {
         return { status: `denied`, error: `access_denied` };
+      }
       // A consumed grant reports as expired: a device_code is a bearer
       // credential, so a replayed poll must not hand out the subject twice.
       case `consumed`:
-      case `expired`:
+      case `expired`: {
         return { status: `expired`, error: `expired_token` };
+      }
       case `approved`: {
         // Read the subject BEFORE redeeming — `consumed` still permits it, but
         // ordering it this way keeps the read adjacent to the state that earned

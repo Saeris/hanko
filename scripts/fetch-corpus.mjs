@@ -23,12 +23,11 @@
 
 import { createWriteStream } from "node:fs";
 import { mkdir, rm, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
+const HERE = import.meta.dirname;
 const ROOT = join(HERE, `..`);
 const CORPUS_DIR = join(ROOT, `.corpus`);
 const ARCHIVE = join(CORPUS_DIR, `qrcodes_v4.zip`);

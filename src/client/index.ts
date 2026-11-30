@@ -263,21 +263,26 @@ export class DeviceAuthClient {
 
   #outcome(): AuthorizationOutcome {
     switch (this.#state) {
-      case `authorized`:
+      case `authorized`: {
         return { status: `authorized`, tokens: this.#tokens ?? {} };
-      case `denied`:
+      }
+      case `denied`: {
         return { status: `denied` };
-      case `expired`:
+      }
+      case `expired`: {
         return { status: `expired` };
-      case `aborted`:
+      }
+      case `aborted`: {
         return { status: `aborted` };
+      }
       // `run` only calls this once the machine has settled, so the live states
       // are unreachable. Reported as aborted rather than thrown: a UI showing
       // "cancelled" is a better failure than a crashed sign-in screen.
       case `idle`:
       case `waiting`:
-      case `polling`:
+      case `polling`: {
         return { status: `aborted` };
+      }
     }
   }
 }

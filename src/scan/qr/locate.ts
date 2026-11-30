@@ -200,7 +200,7 @@ const checkAxis = (
   if (!matchesFinderRatio(runs, mergedOuter)) return null;
 
   const total = runs.reduce((sum, run) => sum + run, 0);
-  const end = stepX !== 0 ? x : y;
+  const end = stepX === 0 ? y : x;
   return centerFromRuns(runs, end) + (total % 2 === 0 ? 0 : 0);
 };
 

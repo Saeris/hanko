@@ -156,16 +156,16 @@ const encodeFormatForTest = (ec: number, mask: number): number => {
   const data = (ec << 3) | mask;
   let value = data << 10;
   for (let i = 4; i >= 0; i--) {
-    if ((value & (1 << (i + 10))) !== 0) value ^= 0x537 << i;
+    if ((value & (1 << (i + 10))) !== 0) value ^= 0x5_37 << i;
   }
-  return ((data << 10) | value) ^ 0x5412;
+  return ((data << 10) | value) ^ 0x54_12;
 };
 
 /** BCH-encode a version value, for round-trip tests. */
 const encodeVersionForTest = (version: number): number => {
   let value = version << 12;
   for (let i = 5; i >= 0; i--) {
-    if ((value & (1 << (i + 12))) !== 0) value ^= 0x1f25 << i;
+    if ((value & (1 << (i + 12))) !== 0) value ^= 0x1f_25 << i;
   }
   return (version << 12) | value;
 };

@@ -153,5 +153,4 @@ export const checkDigit = (digits: readonly number[]): number => {
 
 /** Whether a full code, check digit included, is self-consistent. */
 export const isValid = (digits: readonly number[]): boolean =>
-  digits.length > 1 &&
-  checkDigit(digits.slice(0, -1)) === digits[digits.length - 1];
+  digits.length > 1 && checkDigit(digits.slice(0, -1)) === digits.at(-1);

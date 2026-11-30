@@ -114,7 +114,7 @@ const pathCode = (url: URL, isCustomScheme: boolean): string | undefined => {
     return url.hostname.length > 0 ? url.hostname : undefined;
   }
   return segments.length >= (isCustomScheme ? 1 : 2)
-    ? segments[segments.length - 1]
+    ? segments.at(-1)
     : undefined;
 };
 

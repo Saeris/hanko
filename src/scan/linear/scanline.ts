@@ -254,7 +254,7 @@ const decodeUpcE = (
 
     // Two things must agree: the check digit the parity claimed, and the one
     // the expanded digits compute to. A coincidence rarely satisfies both.
-    if (full[full.length - 1] !== check) continue;
+    if (full.at(-1) !== check) continue;
     if (!isValid(full)) continue;
 
     return {

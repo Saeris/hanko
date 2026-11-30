@@ -9,7 +9,7 @@ const fakeKv = (): KeyValueAdapter & { store: Map<string, string> } => {
   const store = new Map<string, string>();
   return {
     store,
-    get: async (key) => Promise.resolve(store.get(key) ?? null),
+    get: async (key) => store.get(key) ?? null,
     set: async (key, value) => {
       store.set(key, value);
       await Promise.resolve();

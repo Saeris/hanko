@@ -20,7 +20,7 @@ describe(`reed-Solomon`, () => {
     const out: number[] = [];
     let x = seed;
     for (let i = 0; i < length; i++) {
-      x = (x * 1103515245 + 12345) & 0x7fffffff;
+      x = (x * 1_103_515_245 + 12_345) & 0x7f_ff_ff_ff;
       out.push((x >> 16) & 0xff);
     }
     return out;
@@ -192,8 +192,8 @@ describe(`reed-Solomon`, () => {
           damaged[i] = damaged[i] ^ 0x33;
         }
         // Two more the decoder is NOT told about.
-        damaged[20] = damaged[20] ^ 0x77;
-        damaged[22] = damaged[22] ^ 0x11;
+        damaged[20] ^= 0x77;
+        damaged[22] ^= 0x11;
         return { block: damaged, positions };
       };
 
