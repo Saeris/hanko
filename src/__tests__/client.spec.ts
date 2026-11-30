@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { pollUntilAuthorized, sleep } from "../client/index.js";
 import { DEVICE_CODE_GRANT_TYPE } from "../types.js";
 

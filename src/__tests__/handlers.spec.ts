@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { createAuthorizationHandler, createHandlers } from "../handlers.js";
 import { HankoServer } from "../server.js";
 import { KvDeviceGrantStore } from "../stores/kv.js";

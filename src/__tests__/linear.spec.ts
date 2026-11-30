@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { blur } from "../scan/binarize.js";
 import { createLinearDecoder } from "../scan/linear/decoder.js";
 import { describeGtin } from "../scan/linear/gtin.js";

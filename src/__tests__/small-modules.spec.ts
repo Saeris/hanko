@@ -1,5 +1,5 @@
 import { encodeQR } from "etiket/qr";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { upscale } from "../scan/binarize.js";
 import { createQrDecoder } from "../scan/qr/decoder.js";
 import type { GrayImage } from "../scan/types.js";

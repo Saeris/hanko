@@ -1,5 +1,5 @@
 import { encodeQR } from "etiket/qr";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { binarize, binarizeAt } from "../scan/binarize.js";
 import {
   findFinderPatterns,

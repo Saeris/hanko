@@ -1,5 +1,5 @@
 import { encodeQR } from "etiket/qr";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { createProgressiveScanner } from "../scan/qr/progressive.js";
 import type { GrayImage } from "../scan/types.js";
 

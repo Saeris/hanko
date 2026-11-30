@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vite-plus/test";
 import { createHankoServer } from "../server.js";
 import { MemoryDeviceGrantStore } from "../stores/memory.js";
 import { normalizeUserCode } from "../codes.js";

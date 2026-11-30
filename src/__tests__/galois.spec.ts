@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { add, divide, exp, inverse, multiply } from "../scan/qr/galois.js";
 
 /**

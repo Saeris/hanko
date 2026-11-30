@@ -123,18 +123,17 @@
     "test": "vp test --fileParallelism"
   },
   "devDependencies": {
-    "@saeris/configs": "1.6.1",
+    "@saeris/configs": "1.7.0",
     "@types/node": "^25.9.1",
     "@varlock/bumpy": "^1.7.0",
     "etiket": "^0.12.0",
     "typescript": "^6.0.3",
-    "vite-plus": "0.2.9",
-    "vitest": "4.1.10"
+    "vite-plus": "catalog:"
   },
   "engines": {
     "node": ">=22"
   },
-  "packageManager": "yarn@4.18.0",
+  "packageManager": "yarn@4.19.0",
   "peerDependencies": {
     "etiket": "^0.12.0"
   },
@@ -142,5 +141,8 @@
     "etiket": {
       "optional": true
     }
+  },
+  "resolutions": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
   }
 }
