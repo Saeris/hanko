@@ -104,6 +104,28 @@ export const originOf = (request: Request, url: URL): string => {
   return `${proto === undefined || proto.length === 0 ? `https` : proto}://${host}`;
 };
 
+const isGrant = (value: unknown): value is DeviceAuthorizationResponse =>
+  typeof value === `object` &&
+  value !== null &&
+  `device_code` in value &&
+  typeof value.device_code === `string` &&
+  `user_code` in value &&
+  typeof value.user_code === `string`;
+
+/** Parse the grant cookie, tolerating anything that is not a grant. */
+const readGrantCookie = (
+  raw: string | undefined
+): DeviceAuthorizationResponse | undefined => {
+  if (raw === undefined) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isGrant(parsed) ? parsed : undefined;
+  } catch {
+    // Not JSON at all. Treated the same as absent.
+    return undefined;
+  }
+};
+
 /**
  * Reuse this browser's grant across reloads, or create one.
  *
@@ -150,28 +172,6 @@ export const resumeOrCreateGrant = async ({
     maxAge: grant.expires_in
   });
   return grant;
-};
-
-const isGrant = (value: unknown): value is DeviceAuthorizationResponse =>
-  typeof value === `object` &&
-  value !== null &&
-  `device_code` in value &&
-  typeof value.device_code === `string` &&
-  `user_code` in value &&
-  typeof value.user_code === `string`;
-
-/** Parse the grant cookie, tolerating anything that is not a grant. */
-const readGrantCookie = (
-  raw: string | undefined
-): DeviceAuthorizationResponse | undefined => {
-  if (raw === undefined) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return isGrant(parsed) ? parsed : undefined;
-  } catch {
-    // Not JSON at all. Treated the same as absent.
-    return undefined;
-  }
 };
 
 /**

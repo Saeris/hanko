@@ -184,6 +184,12 @@ export const pollTransition = (state: PollState, event: PollEvent): PollState =>
 export const isPollSettled = (state: PollState): boolean =>
   POLL_TRANSITIONS[state] === undefined;
 
+/** RFC 8628 §3.5: `slow_down` adds exactly this many seconds, permanently. */
+export const SLOW_DOWN_INCREMENT_SECONDS = 5;
+
+/** Ceiling for network backoff, so a long outage cannot stall the flow. */
+export const MAX_BACKOFF_SECONDS = 60;
+
 /**
  * Context reducer, pure and separate from the state reducer.
  *
@@ -234,12 +240,6 @@ export const pollContextTransition = (
     // no default
   }
 };
-
-/** RFC 8628 §3.5: `slow_down` adds exactly this many seconds, permanently. */
-export const SLOW_DOWN_INCREMENT_SECONDS = 5;
-
-/** Ceiling for network backoff, so a long outage cannot stall the flow. */
-export const MAX_BACKOFF_SECONDS = 60;
 
 /**
  * Map a token-endpoint response's `error` field to a poll event.

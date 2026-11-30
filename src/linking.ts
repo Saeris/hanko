@@ -245,6 +245,23 @@ export const pwaLaunchHandler = (): object => ({
   launch_handler: { client_mode: `navigate-existing` }
 });
 
+/** The subset of `LaunchQueue` this module uses. */
+interface LaunchQueueLike {
+  setConsumer: (fn: (params: { targetURL?: string }) => void) => void;
+}
+
+/**
+ * Structural check for the Launch Handler API.
+ *
+ * A predicate rather than a cast: the API is absent on every server runtime and
+ * in Safari and Firefox, so its presence is a runtime fact to test.
+ */
+const isLaunchQueue = (value: unknown): value is LaunchQueueLike =>
+  typeof value === `object` &&
+  value !== null &&
+  `setConsumer` in value &&
+  typeof value.setConsumer === `function`;
+
 /**
  * Read the URL an installed PWA was launched with.
  *
@@ -295,20 +312,3 @@ export const consumeLaunchTarget = (
     if (href !== undefined) onTarget(href);
   });
 };
-
-/** The subset of `LaunchQueue` this module uses. */
-interface LaunchQueueLike {
-  setConsumer: (fn: (params: { targetURL?: string }) => void) => void;
-}
-
-/**
- * Structural check for the Launch Handler API.
- *
- * A predicate rather than a cast: the API is absent on every server runtime and
- * in Safari and Firefox, so its presence is a runtime fact to test.
- */
-const isLaunchQueue = (value: unknown): value is LaunchQueueLike =>
-  typeof value === `object` &&
-  value !== null &&
-  `setConsumer` in value &&
-  typeof value.setConsumer === `function`;

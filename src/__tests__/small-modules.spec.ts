@@ -71,7 +71,7 @@ describe(`symbols smaller than the binarizer's block`, () => {
     const enlarged = upscale(source, 2);
     expect(enlarged.width).toBe(4);
     expect(enlarged.height).toBe(4);
-    expect([...new Set(enlarged.data)].sort((a, b) => a - b)).toEqual([
+    expect([...new Set(enlarged.data)].toSorted((a, b) => a - b)).toEqual([
       0, 32, 128, 255
     ]);
   });

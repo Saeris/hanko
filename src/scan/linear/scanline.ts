@@ -431,7 +431,7 @@ export const decodeRow = (
       ? runs
       : // Reversed, with positions rewritten so a match still reports where it
         // sits in the image rather than where it sat in the reversed array.
-        [...runs].reverse().map((run) => ({
+        runs.toReversed().map((run) => ({
           ...run,
           start: matrix.width - run.start - run.length
         }));

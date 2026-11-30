@@ -88,6 +88,22 @@ export interface TripletPrompt {
 }
 
 /**
+ * Fisher-Yates over a copy.
+ *
+ * Not `sort(() => Math.random() - 0.5)`, which is biased — with three choices
+ * the real code would land in one position noticeably more often, and a user
+ * who learned that could pass the challenge without reading anything.
+ */
+const defaultShuffle = <T>(items: T[]): T[] => {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+};
+
+/**
  * The user picks the real code from a small set of decoys.
  *
  * Google's mobile approval pattern. Most of code-entry's guarantee at a
@@ -188,19 +204,3 @@ export const allOf = (
     return { ok: true };
   }
 });
-
-/**
- * Fisher-Yates over a copy.
- *
- * Not `sort(() => Math.random() - 0.5)`, which is biased — with three choices
- * the real code would land in one position noticeably more often, and a user
- * who learned that could pass the challenge without reading anything.
- */
-const defaultShuffle = <T>(items: T[]): T[] => {
-  const copy = [...items];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-};

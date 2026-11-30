@@ -38,6 +38,27 @@ export interface KvDeviceGrantStoreOptions {
 }
 
 /**
+ * Structural check for a stored grant.
+ *
+ * Only the fields the machine cannot run without. Optional ones are left
+ * unchecked — a missing `scope` costs a label on the approval screen, while a
+ * missing `status` would put the state machine in an undefined state.
+ */
+const isDeviceGrant = (value: unknown): value is DeviceGrant =>
+  typeof value === `object` &&
+  value !== null &&
+  `device_code` in value &&
+  typeof value.device_code === `string` &&
+  `user_code` in value &&
+  typeof value.user_code === `string` &&
+  `status` in value &&
+  typeof value.status === `string` &&
+  `expiresAt` in value &&
+  typeof value.expiresAt === `number` &&
+  `interval` in value &&
+  typeof value.interval === `number`;
+
+/**
  * Two keys per grant: `device:<code>` holds the record, `user:<code>` points at
  * it.
  *
@@ -163,24 +184,3 @@ export const kvFromOptionsApi = ({
   },
   delete: remove
 });
-
-/**
- * Structural check for a stored grant.
- *
- * Only the fields the machine cannot run without. Optional ones are left
- * unchecked — a missing `scope` costs a label on the approval screen, while a
- * missing `status` would put the state machine in an undefined state.
- */
-const isDeviceGrant = (value: unknown): value is DeviceGrant =>
-  typeof value === `object` &&
-  value !== null &&
-  `device_code` in value &&
-  typeof value.device_code === `string` &&
-  `user_code` in value &&
-  typeof value.user_code === `string` &&
-  `status` in value &&
-  typeof value.status === `string` &&
-  `expiresAt` in value &&
-  typeof value.expiresAt === `number` &&
-  `interval` in value &&
-  typeof value.interval === `number`;

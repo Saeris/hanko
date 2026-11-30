@@ -92,6 +92,10 @@ export interface ApproveResult {
   grant?: DeviceGrant;
 }
 
+/** Why a decision was refused, from the state that refused it. */
+const reasonFor = (state: GrantState): `expired` | `already_resolved` =>
+  state === `expired` ? `expired` : `already_resolved`;
+
 export class HankoServer {
   readonly #store: DeviceGrantStore;
   readonly #verificationUri: string;
@@ -305,10 +309,6 @@ export class HankoServer {
     return { ok: true, grant: snapshot };
   }
 }
-
-/** Why a decision was refused, from the state that refused it. */
-const reasonFor = (state: GrantState): `expired` | `already_resolved` =>
-  state === `expired` ? `expired` : `already_resolved`;
 
 /**
  * Factory kept for ergonomics and backwards compatibility.

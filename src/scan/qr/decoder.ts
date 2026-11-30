@@ -685,6 +685,8 @@ export const createQrDecoder = ({
     return null;
   };
 
+  const located = new Map<GrayImage, FinderTriple | null>();
+
   /**
    * Re-run with the binarizer's block grid shifted half a block.
    *
@@ -732,8 +734,6 @@ export const createQrDecoder = ({
     located.set(image, finders);
     return finders;
   };
-
-  const located = new Map<GrayImage, FinderTriple | null>();
 
   const rectifyUpright = (image: GrayImage): GrayImage | null => {
     const finders = locateOnce(image);

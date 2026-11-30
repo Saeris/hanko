@@ -97,6 +97,22 @@ export const UPC_E_PARITY: ReadonlyArray<readonly number[]> = [
 ];
 
 /**
+ * The check digit: weights of 3 and 1 alternating from the right, and whatever
+ * makes the total a multiple of ten.
+ *
+ * Shared by every length in the family — GTIN-8, -12 and -13 all use it — so a
+ * caller validating a scanned code does not need to know which it has.
+ */
+export const checkDigit = (digits: readonly number[]): number => {
+  let sum = 0;
+  // Weighted from the RIGHT, so the alternation does not shift with length.
+  for (const [index, digit] of digits.toReversed().entries()) {
+    sum += digit * (index % 2 === 0 ? 3 : 1);
+  }
+  return (10 - (sum % 10)) % 10;
+};
+
+/**
  * Expand a UPC-E's six digits into the twelve of the UPC-A it stands for.
  *
  * A UPC-E is not a short barcode — it is a full GTIN-12 with its zeros
@@ -133,22 +149,6 @@ export const expandUpcE = (
 
   const withoutCheck = [system, ...middle];
   return [...withoutCheck, checkDigit(withoutCheck)];
-};
-
-/**
- * The check digit: weights of 3 and 1 alternating from the right, and whatever
- * makes the total a multiple of ten.
- *
- * Shared by every length in the family — GTIN-8, -12 and -13 all use it — so a
- * caller validating a scanned code does not need to know which it has.
- */
-export const checkDigit = (digits: readonly number[]): number => {
-  let sum = 0;
-  // Weighted from the RIGHT, so the alternation does not shift with length.
-  for (const [index, digit] of [...digits].reverse().entries()) {
-    sum += digit * (index % 2 === 0 ? 3 : 1);
-  }
-  return (10 - (sum % 10)) % 10;
 };
 
 /** Whether a full code, check digit included, is self-consistent. */

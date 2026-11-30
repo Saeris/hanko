@@ -119,7 +119,9 @@ if (isMainThread) {
     }
   }
 
-  const rows = [...tallies.entries()].sort((a, b) => b[1].total - a[1].total);
+  const rows = [...tallies.entries()].toSorted(
+    (a, b) => b[1].total - a[1].total
+  );
   let total = 0;
   let read = 0;
 
