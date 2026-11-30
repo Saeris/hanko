@@ -75,7 +75,7 @@ if (isMainThread) {
   const entries = [];
   for (const category of categories) {
     const files = (await readdir(join(ROOT, category))).filter((f) =>
-      /\.(jpg|png)$/i.test(f)
+      /\.(?:jpg|png)$/i.test(f)
     );
     for (const file of files) {
       entries.push({ category, path: join(ROOT, category, file) });

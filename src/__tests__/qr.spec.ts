@@ -30,8 +30,8 @@ describe(`renderDeviceQr`, () => {
     // the first module's x is the inset, and `h<n>` is one module's width, so
     // their ratio is the quiet zone in modules regardless of how much data
     // the URL encodes.
-    const firstX = /d="M([\d.]+),/u.exec(svg)?.[1];
-    const pitch = /h([\d.]+)v/u.exec(svg)?.[1];
+    const firstX = /d="M(?<x>[\d.]+),/u.exec(svg)?.groups?.x;
+    const pitch = /h(?<pitch>[\d.]+)v/u.exec(svg)?.groups?.pitch;
     expect(firstX).toBeDefined();
     expect(pitch).toBeDefined();
 

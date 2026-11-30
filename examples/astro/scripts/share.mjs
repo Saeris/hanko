@@ -32,7 +32,7 @@ import { qrToTerminal } from "../src/lib/terminal-qr.ts";
  * it already emits is both simpler and exact. The cost is that stdout must be
  * piped rather than inherited, so it is echoed through below.
  */
-const NGROK_LINE = /ngrok\s+->\s+(https:\/\/\S+)/u;
+const NGROK_LINE = /ngrok\s+->\s+(?<url>https:\/\/\S+)/u;
 
 /**
  * Fixed rather than left to Portless to auto-assign.
@@ -139,7 +139,7 @@ const watch = (stream, out) => {
 
     for (const line of lines) {
       const match = NGROK_LINE.exec(line);
-      const url = match?.[1];
+      const url = match?.groups?.url;
       if (url) printQr(url);
     }
   });

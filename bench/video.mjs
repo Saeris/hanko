@@ -26,7 +26,7 @@ const decoder = createQrDecoder({ timeBudgetMs: 120 });
 const frames = [];
 for (const cat of ["monitor", "damaged", "close", "nominal"]) {
   const files = (await readdir(join(ROOT, cat)))
-    .filter((f) => /\.(jpg|png)$/i.test(f))
+    .filter((f) => /\.(?:jpg|png)$/i.test(f))
     .slice(0, 3);
   for (const f of files) {
     const { data, info } = await sharp(join(ROOT, cat, f))

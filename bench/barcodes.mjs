@@ -104,7 +104,7 @@ if (isMainThread) {
   const entries = [];
   for (const set of sets) {
     const files = (await readdir(join(ROOT, set))).filter((f) =>
-      /\.(jpg|png)$/i.test(f)
+      /\.(?:jpg|png)$/i.test(f)
     );
     for (const file of files) {
       entries.push({ set, path: join(ROOT, set, file) });
