@@ -2,6 +2,12 @@
 
 
 
+
+## 0.3.1
+<sub>2026-11-30</sub>
+
+- [#4](https://github.com/Saeris/hanko/pull/4) Thanks [@Saeris](https://github.com/Saeris)! - Upgrade the toolchain to `@saeris/configs` 1.7, Vite+ 1.8 and Yarn 4.19, and apply the new lint rules. No behaviour change.
+
 ## 0.3.0
 <sub>2026-09-15</sub>
 
