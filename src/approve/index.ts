@@ -167,6 +167,7 @@ export class ApprovalClient {
     for (const { rawValue } of detected) {
       const payload = parseScannedCode(rawValue, { param: this.#codeParam });
       if (payload) {
+        // oxlint-disable-next-line no-await-in-loop -- runs at most once: the loop is a search and returns right after this await
         await this.submitCode(payload.userCode);
         return payload.userCode;
       }

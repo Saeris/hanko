@@ -198,6 +198,7 @@ export const allOf = (
   present: (userCode) => strategies.map((s) => s.present(userCode)),
   verify: async (answers, userCode) => {
     for (const [index, strategy] of strategies.entries()) {
+      // oxlint-disable-next-line no-await-in-loop -- challenges run in order and stop at the first failure; running them in parallel would prompt for later ones after an earlier one failed
       const result = await strategy.verify(answers[index], userCode);
       if (!result.ok) return result;
     }
