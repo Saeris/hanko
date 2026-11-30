@@ -62,6 +62,12 @@ export const toGray = (
   return { data, width, height };
 };
 
+/** Pickers for {@link closeGray}: dilation keeps the darker value, erosion the lighter. */
+const darker = (best: number, value: number): number =>
+  value < best ? value : best;
+const lighter = (best: number, value: number): number =>
+  value > best ? value : best;
+
 /**
  * Enlarge by an integer factor, replicating pixels.
  *
@@ -139,17 +145,12 @@ export const closeGray = (image: GrayImage, radius = 1): GrayImage => {
     }
   };
 
-  const min = (best: number, value: number): number =>
-    value < best ? value : best;
-  const max = (best: number, value: number): number =>
-    value > best ? value : best;
-
   // Dilate the dark, then erode it back: speckle inside a dark region is
   // swallowed, while the region's own extent is preserved.
-  sweep(data, pass, false, min, 255);
-  sweep(pass, output, true, min, 255);
-  sweep(output, pass, false, max, 0);
-  sweep(pass, output, true, max, 0);
+  sweep(data, pass, false, darker, 255);
+  sweep(pass, output, true, darker, 255);
+  sweep(output, pass, false, lighter, 0);
+  sweep(pass, output, true, lighter, 0);
 
   return { data: output, width, height };
 };

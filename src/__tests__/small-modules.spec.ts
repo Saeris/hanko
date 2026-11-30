@@ -4,6 +4,29 @@ import { upscale } from "../scan/binarize.js";
 import { createQrDecoder } from "../scan/qr/decoder.js";
 import type { GrayImage } from "../scan/types.js";
 
+/** Render a symbol at a chosen module size, with a quiet zone. */
+const render = (text: string, scale: number): GrayImage => {
+  const matrix = encodeQR(text, { ecLevel: `M` });
+  const size = matrix.length;
+  const quiet = 4;
+  const width = (size + quiet * 2) * scale;
+  const data = new Uint8ClampedArray(width * width).fill(255);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (!matrix[y][x]) continue;
+      for (let py = 0; py < scale; py++) {
+        for (let px = 0; px < scale; px++) {
+          data[((y + quiet) * scale + py) * width + (x + quiet) * scale + px] =
+            0;
+        }
+      }
+    }
+  }
+
+  return { data, width, height: width };
+};
+
 /**
  * A symbol can be too small in frame to survive binarization, independently of
  * being in focus, well lit, or squarely presented.
@@ -17,30 +40,6 @@ import type { GrayImage } from "../scan/types.js";
  * and one the ladder has to answer separately.
  */
 describe(`symbols smaller than the binarizer's block`, () => {
-  /** Render a symbol at a chosen module size, with a quiet zone. */
-  const render = (text: string, scale: number): GrayImage => {
-    const matrix = encodeQR(text, { ecLevel: `M` });
-    const size = matrix.length;
-    const quiet = 4;
-    const width = (size + quiet * 2) * scale;
-    const data = new Uint8ClampedArray(width * width).fill(255);
-
-    for (let y = 0; y < size; y++) {
-      for (let x = 0; x < size; x++) {
-        if (!matrix[y][x]) continue;
-        for (let py = 0; py < scale; py++) {
-          for (let px = 0; px < scale; px++) {
-            data[
-              ((y + quiet) * scale + py) * width + (x + quiet) * scale + px
-            ] = 0;
-          }
-        }
-      }
-    }
-
-    return { data, width, height: width };
-  };
-
   it(`reads a symbol whose modules are smaller than the threshold block`, () => {
     // WHY: this is the whole reason the upscale rung exists. At two pixels per
     // module the 8px block spans four modules at once, so thresholding averages

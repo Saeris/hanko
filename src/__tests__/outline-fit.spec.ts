@@ -15,6 +15,28 @@ import {
 } from "../scan/qr/sample.js";
 import type { GrayImage } from "../scan/types.js";
 
+const render = (text: string, scale = 6): GrayImage => {
+  const matrix = encodeQR(text, { ecLevel: `M` });
+  const size = matrix.length;
+  const quiet = 4;
+  const width = (size + quiet * 2) * scale;
+  const data = new Uint8ClampedArray(width * width).fill(255);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (!matrix[y][x]) continue;
+      for (let py = 0; py < scale; py++) {
+        for (let px = 0; px < scale; px++) {
+          data[((y + quiet) * scale + py) * width + (x + quiet) * scale + px] =
+            0;
+        }
+      }
+    }
+  }
+
+  return { data, width, height: width };
+};
+
 /**
  * A finder pattern carries more information than its centre.
  *
@@ -28,29 +50,6 @@ import type { GrayImage } from "../scan/types.js";
  * at the 120ms budget a viewfinder runs.
  */
 describe(`fitting the grid to measured outlines`, () => {
-  const render = (text: string, scale = 6): GrayImage => {
-    const matrix = encodeQR(text, { ecLevel: `M` });
-    const size = matrix.length;
-    const quiet = 4;
-    const width = (size + quiet * 2) * scale;
-    const data = new Uint8ClampedArray(width * width).fill(255);
-
-    for (let y = 0; y < size; y++) {
-      for (let x = 0; x < size; x++) {
-        if (!matrix[y][x]) continue;
-        for (let py = 0; py < scale; py++) {
-          for (let px = 0; px < scale; px++) {
-            data[
-              ((y + quiet) * scale + py) * width + (x + quiet) * scale + px
-            ] = 0;
-          }
-        }
-      }
-    }
-
-    return { data, width, height: width };
-  };
-
   it(`traces the finder's outer square, not its core`, () => {
     // WHY: this is the bug that made the whole approach look worthless. A
     // flood fill seeded at the finder's CENTRE fills the 3x3 dark core and
@@ -181,6 +180,36 @@ describe(`fitting the grid to measured outlines`, () => {
   });
 });
 
+/** Render a symbol flush against a dark bar, with no quiet zone. */
+const flush = (text: string, scale = 6): GrayImage => {
+  const matrix = encodeQR(text, { ecLevel: `M` });
+  const size = matrix.length;
+  const bar = scale * 3;
+  const width = size * scale + bar;
+  const data = new Uint8ClampedArray(width * width).fill(255);
+
+  // The symbol occupies the bottom-right, touching a dark bar on two sides.
+  for (let y = 0; y < bar; y++) {
+    for (let x = 0; x < width; x++) data[y * width + x] = 0;
+  }
+  for (let y = 0; y < width; y++) {
+    for (let x = 0; x < bar; x++) data[y * width + x] = 0;
+  }
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (!matrix[y][x]) continue;
+      for (let py = 0; py < scale; py++) {
+        for (let px = 0; px < scale; px++) {
+          data[(bar + y * scale + py) * width + bar + x * scale + px] = 0;
+        }
+      }
+    }
+  }
+
+  return { data, width, height: width };
+};
+
 /**
  * A symbol printed without its quiet zone puts foreign content directly
  * against the finder's outer ring.
@@ -193,36 +222,6 @@ describe(`fitting the grid to measured outlines`, () => {
  * own light rings bound, recovers those symbols.
  */
 describe(`finders without a quiet zone`, () => {
-  /** Render a symbol flush against a dark bar, with no quiet zone. */
-  const flush = (text: string, scale = 6): GrayImage => {
-    const matrix = encodeQR(text, { ecLevel: `M` });
-    const size = matrix.length;
-    const bar = scale * 3;
-    const width = size * scale + bar;
-    const data = new Uint8ClampedArray(width * width).fill(255);
-
-    // The symbol occupies the bottom-right, touching a dark bar on two sides.
-    for (let y = 0; y < bar; y++) {
-      for (let x = 0; x < width; x++) data[y * width + x] = 0;
-    }
-    for (let y = 0; y < width; y++) {
-      for (let x = 0; x < bar; x++) data[y * width + x] = 0;
-    }
-
-    for (let y = 0; y < size; y++) {
-      for (let x = 0; x < size; x++) {
-        if (!matrix[y][x]) continue;
-        for (let py = 0; py < scale; py++) {
-          for (let px = 0; px < scale; px++) {
-            data[(bar + y * scale + py) * width + bar + x * scale + px] = 0;
-          }
-        }
-      }
-    }
-
-    return { data, width, height: width };
-  };
-
   it(`finds finders whose outer run merges with adjacent content`, () => {
     // WHY: the strict ratio derives the module size from all five runs, so a
     // dark neighbour touching the ring makes runs[0] unbounded and rejects a
@@ -320,6 +319,20 @@ describe(`threshold sweeping`, () => {
   });
 });
 
+const renderRows = (text: string, scale: number): Uint8ClampedArray[] => {
+  const matrix = encodeQR(text, { ecLevel: `M` });
+  const size = matrix.length;
+  const rows: Uint8ClampedArray[] = [];
+  for (let y = 0; y < size * scale; y++) {
+    const row = new Uint8ClampedArray(size * scale).fill(255);
+    for (let x = 0; x < size * scale; x++) {
+      if (matrix[Math.floor(y / scale)][Math.floor(x / scale)]) row[x] = 0;
+    }
+    rows.push(row);
+  }
+  return rows;
+};
+
 /**
  * A frame may hold more than one code.
  *
@@ -329,20 +342,6 @@ describe(`threshold sweeping`, () => {
  * 62% of the frame where a single symbol's spans effectively none.
  */
 describe(`narrowing to a symbol`, () => {
-  const render = (text: string, scale: number): Uint8ClampedArray[] => {
-    const matrix = encodeQR(text, { ecLevel: `M` });
-    const size = matrix.length;
-    const rows: Uint8ClampedArray[] = [];
-    for (let y = 0; y < size * scale; y++) {
-      const row = new Uint8ClampedArray(size * scale).fill(255);
-      for (let x = 0; x < size * scale; x++) {
-        if (matrix[Math.floor(y / scale)][Math.floor(x / scale)]) row[x] = 0;
-      }
-      rows.push(row);
-    }
-    return rows;
-  };
-
   it(`reads one code with another in the frame`, () => {
     // WHY: cropping and rectifying both fit to a single symbol's finders. If
     // either applied its result to the whole frame, the second code would be
@@ -350,7 +349,7 @@ describe(`narrowing to a symbol`, () => {
     // exactly this case.
     const first = `https://example.com/link?user_code=TFKS`;
     const scale = 5;
-    const tile = render(first, scale);
+    const tile = renderRows(first, scale);
     const side = tile.length;
     const quiet = 6 * scale;
     const width = side * 2 + quiet * 3;

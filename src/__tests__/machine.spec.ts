@@ -63,16 +63,16 @@ describe(`grant machine`, () => {
   });
 });
 
-describe(`grant`, () => {
-  const record = (overrides: Partial<DeviceGrant> = {}): DeviceGrant => ({
-    device_code: `dev`,
-    user_code: `WDJBMJHT`,
-    status: `pending`,
-    expiresAt: 1_000_000,
-    interval: 5,
-    ...overrides
-  });
+const record = (overrides: Partial<DeviceGrant> = {}): DeviceGrant => ({
+  device_code: `dev`,
+  user_code: `WDJBMJHT`,
+  status: `pending`,
+  expiresAt: 1_000_000,
+  interval: 5,
+  ...overrides
+});
 
+describe(`grant`, () => {
   it(`hides the subject until the grant is approved`, () => {
     // WHY: the whole reason this is a class. Returning `undefined` silently
     // would let an empty subject reach a session factory and mint a session
@@ -216,14 +216,14 @@ describe(`poll machine`, () => {
   });
 });
 
-describe(`poll context`, () => {
-  const context = (overrides: Partial<PollContext> = {}): PollContext => ({
-    intervalSeconds: 5,
-    deadline: 1_000_000,
-    attempts: 0,
-    ...overrides
-  });
+const context = (overrides: Partial<PollContext> = {}): PollContext => ({
+  intervalSeconds: 5,
+  deadline: 1_000_000,
+  attempts: 0,
+  ...overrides
+});
 
+describe(`poll context`, () => {
   it(`keeps the two interval rules distinct`, () => {
     // WHY: this is the single easiest thing to get wrong in RFC 8628.
     // `slow_down` is the server pacing us: fixed +5s. A network failure is

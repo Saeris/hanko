@@ -3,6 +3,35 @@ import { describe, expect, it } from "vite-plus/test";
 import { createProgressiveScanner } from "../scan/qr/progressive.js";
 import type { GrayImage } from "../scan/types.js";
 
+/** Render a symbol to a greyscale image, as a camera frame would arrive. */
+const render = (text: string, scale = 6): GrayImage => {
+  const matrix = encodeQR(text, { ecLevel: `M` });
+  const size = matrix.length;
+  const quiet = 4;
+  const width = (size + quiet * 2) * scale;
+  const data = new Uint8ClampedArray(width * width).fill(255);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (!matrix[y][x]) continue;
+      for (let py = 0; py < scale; py++) {
+        for (let px = 0; px < scale; px++) {
+          data[((y + quiet) * scale + py) * width + (x + quiet) * scale + px] =
+            0;
+        }
+      }
+    }
+  }
+
+  return { data, width, height: width };
+};
+
+const blank = (width: number): GrayImage => ({
+  data: new Uint8ClampedArray(width * width).fill(200),
+  width,
+  height: width
+});
+
 /**
  * The progressive scanner exists because the retry ladder costs more than one
  * frame can afford: measured on the benchmark corpus, the decoder reads 61.6%
@@ -11,36 +40,6 @@ import type { GrayImage } from "../scan/types.js";
  * one.
  */
 describe(`progressive scanner`, () => {
-  /** Render a symbol to a greyscale image, as a camera frame would arrive. */
-  const render = (text: string, scale = 6): GrayImage => {
-    const matrix = encodeQR(text, { ecLevel: `M` });
-    const size = matrix.length;
-    const quiet = 4;
-    const width = (size + quiet * 2) * scale;
-    const data = new Uint8ClampedArray(width * width).fill(255);
-
-    for (let y = 0; y < size; y++) {
-      for (let x = 0; x < size; x++) {
-        if (!matrix[y][x]) continue;
-        for (let py = 0; py < scale; py++) {
-          for (let px = 0; px < scale; px++) {
-            data[
-              ((y + quiet) * scale + py) * width + (x + quiet) * scale + px
-            ] = 0;
-          }
-        }
-      }
-    }
-
-    return { data, width, height: width };
-  };
-
-  const blank = (width: number): GrayImage => ({
-    data: new Uint8ClampedArray(width * width).fill(200),
-    width,
-    height: width
-  });
-
   it(`reads a clear symbol on the first frame`, () => {
     // WHY: the ramp must not delay the easy case. Most scans are of a code
     // held reasonably still in decent light, and making those wait several

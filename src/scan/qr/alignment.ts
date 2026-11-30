@@ -186,6 +186,37 @@ export const findAlignmentPattern = (
   return null;
 };
 
+/** Nearest located neighbours along one axis, with their distances. */
+const neighbours = (
+  at: (index: number) => Point | null,
+  length: number,
+  index: number
+): {
+  before?: { point: Point; gap: number };
+  after?: { point: Point; gap: number };
+} => {
+  const result: {
+    before?: { point: Point; gap: number };
+    after?: { point: Point; gap: number };
+  } = {};
+
+  for (let i = index - 1; i >= 0; i--) {
+    const point = at(i);
+    if (point !== null) {
+      result.before = { point, gap: index - i };
+      break;
+    }
+  }
+  for (let i = index + 1; i < length; i++) {
+    const point = at(i);
+    if (point !== null) {
+      result.after = { point, gap: i - index };
+      break;
+    }
+  }
+  return result;
+};
+
 /**
  * Fill anchors that could not be located, from the ones that could.
  *
@@ -204,37 +235,6 @@ export const findAlignmentPattern = (
 const interpolateMissing = (anchors: Array<Array<Point | null>>): void => {
   const rows = anchors.length;
   const columns = anchors[0]?.length ?? 0;
-
-  /** Nearest located neighbours along one axis, with their distances. */
-  const neighbours = (
-    at: (index: number) => Point | null,
-    length: number,
-    index: number
-  ): {
-    before?: { point: Point; gap: number };
-    after?: { point: Point; gap: number };
-  } => {
-    const result: {
-      before?: { point: Point; gap: number };
-      after?: { point: Point; gap: number };
-    } = {};
-
-    for (let i = index - 1; i >= 0; i--) {
-      const point = at(i);
-      if (point !== null) {
-        result.before = { point, gap: index - i };
-        break;
-      }
-    }
-    for (let i = index + 1; i < length; i++) {
-      const point = at(i);
-      if (point !== null) {
-        result.after = { point, gap: i - index };
-        break;
-      }
-    }
-    return result;
-  };
 
   for (let row = 0; row < rows; row++) {
     for (let column = 0; column < columns; column++) {

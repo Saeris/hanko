@@ -6,6 +6,17 @@ import {
   ReedSolomonError
 } from "../scan/qr/reed-solomon.js";
 
+/** Deterministic pseudo-random data, so a failure is reproducible. */
+const dataOf = (length: number, seed: number): number[] => {
+  const out: number[] = [];
+  let x = seed;
+  for (let i = 0; i < length; i++) {
+    x = (x * 1_103_515_245 + 12_345) & 0x7f_ff_ff_ff;
+    out.push((x >> 16) & 0xff);
+  }
+  return out;
+};
+
 /**
  * Verified by round trip: encode, damage, decode, compare.
  *
@@ -15,17 +26,6 @@ import {
  * to plausible garbage. Only round-tripping real damage proves the repair.
  */
 describe(`reed-Solomon`, () => {
-  /** Deterministic pseudo-random data, so a failure is reproducible. */
-  const dataOf = (length: number, seed: number): number[] => {
-    const out: number[] = [];
-    let x = seed;
-    for (let i = 0; i < length; i++) {
-      x = (x * 1_103_515_245 + 12_345) & 0x7f_ff_ff_ff;
-      out.push((x >> 16) & 0xff);
-    }
-    return out;
-  };
-
   it(`round-trips an undamaged block`, () => {
     const data = dataOf(16, 1);
     const block = encode(data, 10);
