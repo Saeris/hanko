@@ -72,14 +72,18 @@ if (Astro.request.method === `POST`) {
         </div>
       </div>
 
-      <p class="hint" id="hint">Type at least two characters.</p>
+      <p class="hint" id="hint">
+        Type at least two characters.
+      </p>
 
       <input type="hidden" name="did" id="did" />
       <input type="hidden" name="next" value={next} />
       <!-- Deliberately NOT disabled without a DID. A disabled submitter means
            the form never fires a submit event, which would block the very
            handler that resolves a typed handle into a DID. -->
-      <button class="btn" type="submit">Continue</button>
+      <button class="btn" type="submit">
+        Continue
+      </button>
     </form>
   </main>
 </Base>

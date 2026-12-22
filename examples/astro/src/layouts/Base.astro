@@ -145,16 +145,14 @@ const here = Astro.url.pathname.replace(/\/$/u, ``) || `/`;
   </head>
   <body>
     <slot />
-    {
-      surface === `phone` && (
-        <nav aria-label="Sections">
-          {nav.map(({ href, label }) => (
-            <a href={href} aria-current={here === href ? `page` : undefined}>
-              {label}
-            </a>
-          ))}
-        </nav>
-      )
-    }
+    {surface === `phone` && (
+      <nav aria-label="Sections">
+        {nav.map(({ href, label }) => (
+          <a href={href} aria-current={here === href ? `page` : undefined}>
+            {label}
+          </a>
+        ))}
+      </nav>
+    )}
   </body>
 </html>

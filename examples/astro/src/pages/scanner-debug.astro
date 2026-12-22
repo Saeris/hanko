@@ -16,7 +16,9 @@ import Base from "../layouts/Base.astro";
     <h1>Scanner diagnostics</h1>
     <video id="video" playsinline muted></video>
     <ol id="log"></ol>
-    <p><a href="/link">back to /link</a></p>
+    <p>
+      <a href="/link">back to /link</a>
+    </p>
   </main>
 </Base>
 
@@ -38,9 +40,14 @@ import Base from "../layouts/Base.astro";
     say(`unhandled rejection: ${String(e.reason)}`, `bad`)
   );
 
-  say(`secure context: ${String(isSecureContext)}`, isSecureContext ? `ok` : `bad`);
+  say(
+    `secure context: ${String(isSecureContext)}`,
+    isSecureContext ? `ok` : `bad`
+  );
   say(`BarcodeDetector present: ${String(`BarcodeDetector` in globalThis)}`);
-  say(`getUserMedia present: ${String(Boolean(navigator.mediaDevices?.getUserMedia))}`);
+  say(
+    `getUserMedia present: ${String(Boolean(navigator.mediaDevices?.getUserMedia))}`
+  );
 
   // Kept as a control even though the decoder now uses a bundled module
   // worker rather than a blob URL. A CSP without `worker-src blob:` blocks
@@ -48,7 +55,9 @@ import Base from "../layouts/Base.astro";
   // says the policy is tight rather than that anything is broken.
   try {
     const probe = new Worker(
-      URL.createObjectURL(new Blob([`self.postMessage('alive')`], { type: `text/javascript` }))
+      URL.createObjectURL(
+        new Blob([`self.postMessage('alive')`], { type: `text/javascript` })
+      )
     );
     probe.addEventListener(`message`, (e) => {
       say(`blob worker: ${String(e.data)}`, `ok`);
@@ -171,9 +180,27 @@ import Base from "../layouts/Base.astro";
 </script>
 
 <style>
-  main { padding: 1rem; font-family: system-ui, sans-serif; }
-  video { width: 100%; max-width: 22rem; border-radius: 8px; background: #000; }
-  ol { font-family: ui-monospace, monospace; font-size: 0.8rem; line-height: 1.5; padding-left: 1.2rem; }
-  li[data-tone="ok"] { color: #2e7d32; }
-  li[data-tone="bad"] { color: #c62828; font-weight: 600; }
+  main {
+    padding: 1rem;
+    font-family: system-ui, sans-serif;
+  }
+  video {
+    width: 100%;
+    max-width: 22rem;
+    border-radius: 8px;
+    background: #000;
+  }
+  ol {
+    font-family: ui-monospace, monospace;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    padding-left: 1.2rem;
+  }
+  li[data-tone="ok"] {
+    color: #2e7d32;
+  }
+  li[data-tone="bad"] {
+    color: #c62828;
+    font-weight: 600;
+  }
 </style>

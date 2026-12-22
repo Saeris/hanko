@@ -21,22 +21,24 @@ const sessions = listSessions(subject, sessionToken(Astro.request));
       <header class="head">
         <div>
           <h1>Your devices</h1>
-          <p class="lead">Signed in as <strong>{subject}</strong></p>
+          <p class="lead">
+            Signed in as <strong>{subject}</strong>
+          </p>
         </div>
         <form method="POST" action="/signout" id="signout">
-          <button class="btn ghost small" type="submit">Sign out</button>
+          <button class="btn ghost small" type="submit">
+            Sign out
+          </button>
         </form>
       </header>
 
       <ul class="devices" id="devices">
-        {
-          sessions.length === 0 ? (
-            <li class="empty" id="empty">
-              No devices yet. Open <a href="/tv">the device screen</a> and
-              approve it to see one here.
-            </li>
-          ) : null
-        }
+        {sessions.length === 0 ? (
+          <li class="empty" id="empty">
+            No devices yet. Open <a href="/tv">the device screen</a> and approve
+            it to see one here.
+          </li>
+        ) : null}
       </ul>
 
       <button class="btn ghost" type="button" id="revoke-all">

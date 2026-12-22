@@ -58,55 +58,55 @@ const typedUrl = grant?.verification_uri.replace(/^https?:\/\//u, ``) ?? ``;
 
 <Base title="Sign in — hanko" surface="tv">
   <main>
-    {
-      grant === null ? (
-        <section class="blocked">
-          <h1>Open this on a URL your phone can reach</h1>
-          <p class="lead">
-            This page is being served from <code>{origin}</code>, which only
-            this machine can resolve. A code created here would be unreachable
-            from a phone, so none is shown.
-          </p>
-          <p class="lead">
-            Run <code>yarn demo:share</code> and open the tunnel URL it prints
-            — the terminal also shows it as a QR you can scan.
-          </p>
-        </section>
-      ) : (
-        <>
-          <h1>Sign in to this device</h1>
+    {grant === null ? (
+      <section class="blocked">
+        <h1>Open this on a URL your phone can reach</h1>
+        <p class="lead">
+          This page is being served from <code>{origin}</code>, which only this
+          machine can resolve. A code created here would be unreachable from a
+          phone, so none is shown.
+        </p>
+        <p class="lead">
+          Run <code>yarn demo:share</code> and open the tunnel URL it prints —
+          the terminal also shows it as a QR you can scan.
+        </p>
+      </section>
+    ) : (
+      <>
+        <h1>Sign in to this device</h1>
 
-          <div class="paths" id="paths">
-            <section class="path">
-              <p class="lead">Visit this link in a browser</p>
-              <p class="url">{typedUrl}</p>
-              <p class="lead">and enter this code</p>
-              <p
-                class="code"
-                aria-label={`Code: ${grant.user_code.split("").join(" ")}`}
-              >
-                {grant.user_code}
-              </p>
-            </section>
+        <div class="paths" id="paths">
+          <section class="path">
+            <p class="lead">Visit this link in a browser</p>
+            <p class="url">{typedUrl}</p>
+            <p class="lead">and enter this code</p>
+            <p
+              class="code"
+              aria-label={`Code: ${grant.user_code.split("").join(" ")}`}
+            >
+              {grant.user_code}
+            </p>
+          </section>
 
-            <div class="divider" aria-hidden="true">
-              <span>OR</span>
-            </div>
-
-            <section class="path">
-              <p class="lead">
-                Use the camera on your phone<br />to scan the QR code
-              </p>
-              <div class="qr" set:html={qr} />
-            </section>
+          <div class="divider" aria-hidden="true">
+            <span>OR</span>
           </div>
 
-          <p class="status" id="status" role="status" aria-live="polite">
-            Waiting for approval…
-          </p>
-        </>
-      )
-    }
+          <section class="path">
+            <p class="lead">
+              Use the camera on your phone
+              <br />
+              to scan the QR code
+            </p>
+            <div class="qr" set:html={qr} />
+          </section>
+        </div>
+
+        <p class="status" id="status" role="status" aria-live="polite">
+          Waiting for approval…
+        </p>
+      </>
+    )}
   </main>
 </Base>
 
@@ -126,143 +126,151 @@ const typedUrl = grant?.verification_uri.replace(/^https?:\/\//u, ``) ?? ``;
   // at zero bytes of framework.
   // No grant means the blocked screen is showing; there is nothing to poll.
   if (deviceCode !== null) {
-  const status = document.getElementById(`status`);
-  const deadline = Date.now() + expiresIn * 1000;
-  let wait = interval;
+    const status = document.getElementById(`status`);
+    const deadline = Date.now() + expiresIn * 1000;
+    let wait = interval;
 
-  const set = (text, tone) => {
-    status.textContent = text;
-    status.dataset.tone = tone ?? ``;
-  };
+    const set = (text, tone) => {
+      status.textContent = text;
+      status.dataset.tone = tone ?? ``;
+    };
 
-  /**
-   * Replace the sign-in panel with an outcome.
-   *
-   * The code and QR are stale the moment the flow resolves — leaving them on
-   * screen invites someone to scan a code that can never work. A TV is also
-   * read from across a room, so the outcome has to be the whole screen rather
-   * than a line of small text under an unchanged panel.
-   */
-  const finish = (heading, detail, tone) => {
-    document.getElementById(`paths`)?.remove();
-    document.querySelector(`h1`).textContent = heading;
-    set(detail, tone);
-    document.body.dataset.settled = tone;
-  };
+    /**
+     * Replace the sign-in panel with an outcome.
+     *
+     * The code and QR are stale the moment the flow resolves — leaving them on
+     * screen invites someone to scan a code that can never work. A TV is also
+     * read from across a room, so the outcome has to be the whole screen rather
+     * than a line of small text under an unchanged panel.
+     */
+    const finish = (heading, detail, tone) => {
+      document.getElementById(`paths`)?.remove();
+      document.querySelector(`h1`).textContent = heading;
+      set(detail, tone);
+      document.body.dataset.settled = tone;
+    };
 
-  /**
-   * Notice when this device's session is revoked.
-   *
-   * Stands in for the API calls a real app would be making anyway — any one of
-   * them would come back 401 and trigger the same handling. Without it, a
-   * device revoked from the account screen sits on "You're signed in"
-   * indefinitely, which is exactly the wrong thing for a revocation UI to do.
-   */
-  const watchSession = (token) => {
-    const check = async () => {
-      try {
-        const res = await fetch(`/api/session`, {
-          headers: { authorization: `Bearer ${token}` }
-        });
-        if (res.status === 401) {
-          finish(
-            `Signed out`,
-            `This device's access was revoked. Getting a new code…`,
-            `bad`
-          );
-          // Back to a fresh code, the way signing out of any app returns you
-          // to its sign-in screen. Delayed so the reason is readable first —
-          // an instant reload just looks like the screen glitched. A TV has no
-          // pointer, so an automatic return is the only affordance that works.
-          setTimeout(() => globalThis.location.reload(), 4000);
-          return;
+    /**
+     * Notice when this device's session is revoked.
+     *
+     * Stands in for the API calls a real app would be making anyway — any one of
+     * them would come back 401 and trigger the same handling. Without it, a
+     * device revoked from the account screen sits on "You're signed in"
+     * indefinitely, which is exactly the wrong thing for a revocation UI to do.
+     */
+    const watchSession = (token) => {
+      const check = async () => {
+        try {
+          const res = await fetch(`/api/session`, {
+            headers: { authorization: `Bearer ${token}` }
+          });
+          if (res.status === 401) {
+            finish(
+              `Signed out`,
+              `This device's access was revoked. Getting a new code…`,
+              `bad`
+            );
+            // Back to a fresh code, the way signing out of any app returns you
+            // to its sign-in screen. Delayed so the reason is readable first —
+            // an instant reload just looks like the screen glitched. A TV has no
+            // pointer, so an automatic return is the only affordance that works.
+            setTimeout(() => globalThis.location.reload(), 4000);
+            return;
+          }
+        } catch {
+          // Offline. Not evidence of revocation — keep watching.
         }
-      } catch {
-        // Offline. Not evidence of revocation — keep watching.
-      }
+        setTimeout(() => void check(), 5000);
+      };
       setTimeout(() => void check(), 5000);
     };
-    setTimeout(() => void check(), 5000);
-  };
 
-  const poll = async () => {
-    if (Date.now() >= deadline) {
-      finish(`That code expired`, `Reload this page to get a new one.`, `bad`);
-      return;
-    }
-
-    let body;
-    try {
-      const res = await fetch(`/api/device/token`, {
-        method: `POST`,
-        headers: { "content-type": `application/x-www-form-urlencoded` },
-        body: new URLSearchParams({
-          grant_type: `urn:ietf:params:oauth:grant-type:device_code`,
-          device_code: deviceCode
-        })
-      });
-      body = await res.json();
-    } catch {
-      // Venue wifi drops. Exponential here, unlike slow_down's fixed +5s —
-      // congestion, not server policy.
-      wait = Math.min(wait * 2, 60);
-      setTimeout(poll, wait * 1000);
-      return;
-    }
-
-    switch (body.error) {
-      case `authorization_pending`:
-        setTimeout(poll, wait * 1000);
-        return;
-      case `slow_down`:
-        // Additive and permanent, per RFC 8628 §3.5. Never reset it.
-        wait += 5;
-        setTimeout(poll, wait * 1000);
-        return;
-      case `access_denied`:
-        finish(`Sign-in denied`, `Nothing was signed in on this device.`, `bad`);
-        return;
-      case `expired_token`:
+    const poll = async () => {
+      if (Date.now() >= deadline) {
         finish(
           `That code expired`,
           `Reload this page to get a new one.`,
           `bad`
         );
         return;
-      case undefined:
-        // No error field means the grant was redeemed. The device replaces the
-        // whole screen rather than nudging a status line: the code and QR are
-        // now stale, and leaving them up invites someone to scan a code that
-        // will never resolve.
-        // Deliberately stays here rather than navigating anywhere.
-        //
-        // The device holds an ACCESS TOKEN, not a browser session: that is the
-        // whole point of the grant. `/account` authenticates from a cookie the
-        // device has never been issued, so sending it there lands on the
-        // sign-in page — which is correct for a protected route and useless
-        // for a device that just signed in.
-        //
-        // A real device would start rendering its own content with this token.
-        // Standing in for that, the screen says who it is and offers the
-        // dashboard as a LINK, for whoever is holding the phone.
-        finish(
-          `You're signed in`,
-          `Signed in as ${body.subject}. Manage this device from your phone at /account.`,
-          `ok`
-        );
-        // The device flow is over — polling the token endpoint again would be
-        // wrong. But the SESSION can still be revoked from the account screen,
-        // and a real app would discover that on its next API call. This screen
-        // makes no calls, so it watches its own session instead.
-        watchSession(body.access_token);
-        return;
-      default:
-        // An unrecognized code is not evidence the user decided anything.
-        setTimeout(poll, wait * 1000);
-    }
-  };
+      }
 
-  setTimeout(poll, wait * 1000);
+      let body;
+      try {
+        const res = await fetch(`/api/device/token`, {
+          method: `POST`,
+          headers: { "content-type": `application/x-www-form-urlencoded` },
+          body: new URLSearchParams({
+            grant_type: `urn:ietf:params:oauth:grant-type:device_code`,
+            device_code: deviceCode
+          })
+        });
+        body = await res.json();
+      } catch {
+        // Venue wifi drops. Exponential here, unlike slow_down's fixed +5s —
+        // congestion, not server policy.
+        wait = Math.min(wait * 2, 60);
+        setTimeout(poll, wait * 1000);
+        return;
+      }
+
+      switch (body.error) {
+        case `authorization_pending`:
+          setTimeout(poll, wait * 1000);
+          return;
+        case `slow_down`:
+          // Additive and permanent, per RFC 8628 §3.5. Never reset it.
+          wait += 5;
+          setTimeout(poll, wait * 1000);
+          return;
+        case `access_denied`:
+          finish(
+            `Sign-in denied`,
+            `Nothing was signed in on this device.`,
+            `bad`
+          );
+          return;
+        case `expired_token`:
+          finish(
+            `That code expired`,
+            `Reload this page to get a new one.`,
+            `bad`
+          );
+          return;
+        case undefined:
+          // No error field means the grant was redeemed. The device replaces the
+          // whole screen rather than nudging a status line: the code and QR are
+          // now stale, and leaving them up invites someone to scan a code that
+          // will never resolve.
+          // Deliberately stays here rather than navigating anywhere.
+          //
+          // The device holds an ACCESS TOKEN, not a browser session: that is the
+          // whole point of the grant. `/account` authenticates from a cookie the
+          // device has never been issued, so sending it there lands on the
+          // sign-in page — which is correct for a protected route and useless
+          // for a device that just signed in.
+          //
+          // A real device would start rendering its own content with this token.
+          // Standing in for that, the screen says who it is and offers the
+          // dashboard as a LINK, for whoever is holding the phone.
+          finish(
+            `You're signed in`,
+            `Signed in as ${body.subject}. Manage this device from your phone at /account.`,
+            `ok`
+          );
+          // The device flow is over — polling the token endpoint again would be
+          // wrong. But the SESSION can still be revoked from the account screen,
+          // and a real app would discover that on its next API call. This screen
+          // makes no calls, so it watches its own session instead.
+          watchSession(body.access_token);
+          return;
+        default:
+          // An unrecognized code is not evidence the user decided anything.
+          setTimeout(poll, wait * 1000);
+      }
+    };
+
+    setTimeout(poll, wait * 1000);
   }
 </script>
 

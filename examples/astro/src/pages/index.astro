@@ -32,8 +32,8 @@ const isLocal = /localhost|127\.0\.0\.1/u.test(origin);
         </li>
         <li>
           Manage what you have approved at
-          <a href="/account">/account</a> — revoke a device and its next
-          request stops resolving.
+          <a href="/account">/account</a> — revoke a device and its next request
+          stops resolving.
         </li>
       </ol>
 
@@ -45,11 +45,9 @@ const isLocal = /localhost|127\.0\.0\.1/u.test(origin);
 
       <p class="note" data-tone={isLocal ? `warn` : `ok`}>
         Serving from <code>{origin}</code>.{` `}
-        {
-          isLocal
-            ? `A phone cannot reach this, and the camera needs HTTPS — run \`yarn demo:share\` and open the printed URL.`
-            : `Open this same URL on your phone; the QR is built from it automatically.`
-        }
+        {isLocal
+          ? `A phone cannot reach this, and the camera needs HTTPS — run \`yarn demo:share\` and open the printed URL.`
+          : `Open this same URL on your phone; the QR is built from it automatically.`}
       </p>
     </section>
   </main>

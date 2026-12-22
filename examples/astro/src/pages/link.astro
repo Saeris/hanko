@@ -11,97 +11,108 @@ const subject = authenticate(Astro.request);
 
 <Base title="Approve sign-in — hanko" surface="phone">
   <main>
-    {
-      subject === null ? (
-        <section class="card">
-          <h1>Sign in first</h1>
-          <p class="lead">
-            Approving a device hands it your identity, so this page needs you
-            signed in on this phone.
-          </p>
-          <a
-            class="btn primary"
-            href={`/signin?next=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`}
-          >
-            Sign in
-          </a>
-        </section>
-      ) : (
-        <section class="card" id="card" data-subject={subject}>
-          <h1>Approve sign-in</h1>
+    {subject === null ? (
+      <section class="card">
+        <h1>Sign in first</h1>
+        <p class="lead">
+          Approving a device hands it your identity, so this page needs you
+          signed in on this phone.
+        </p>
+        <a
+          class="btn primary"
+          href={`/signin?next=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`}
+        >
+          Sign in
+        </a>
+      </section>
+    ) : (
+      <section class="card" id="card" data-subject={subject}>
+        <h1>Approve sign-in</h1>
 
-          <div
-            id="scanner"
-            class:list={["step", prefilled && "hidden"]}
-          >
-            <p class="lead">Point your camera at the code on the other device.</p>
-            <div class="viewfinder">
-              <!-- `autoplay` and `playsinline` are both required on iOS: Safari
+        <div id="scanner" class:list={["step", prefilled && "hidden"]}>
+          <p class="lead">Point your camera at the code on the other device.</p>
+          <div class="viewfinder">
+            <!-- `autoplay` and `playsinline` are both required on iOS: Safari
                    will not begin playback of a srcObject stream without them,
                    and without playback the element sits on a black first frame
                    that the decoder samples forever. `muted` is what makes
                    autoplay permissible at all. -->
-              <video id="video" autoplay playsinline muted></video>
-            </div>
-            <p class="scan-status" id="scan-status" role="status" aria-live="polite">
-              Starting camera…
-            </p>
-            <button class="btn ghost" type="button" id="use-code">
-              Enter the code instead
+            <video id="video" autoplay playsinline muted></video>
+          </div>
+          <p
+            class="scan-status"
+            id="scan-status"
+            role="status"
+            aria-live="polite"
+          >
+            Starting camera…
+          </p>
+          <button class="btn ghost" type="button" id="use-code">
+            Enter the code instead
+          </button>
+        </div>
+        <form id="lookup" class="step hidden">
+          <p class="lead">Enter the code shown on the other device.</p>
+
+          <p class="lead">Enter the code shown on the other device.</p>
+          <label class="field">
+            <span>Code from the screen</span>
+            <input
+              id="code"
+              name="user_code"
+              value={prefilled}
+              placeholder="WDJB"
+              maxlength="8"
+              enterkeyhint="go"
+              autocomplete="one-time-code"
+              autocorrect="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              required
+            />
+          </label>
+          <button class="btn primary" type="submit">
+            Continue
+          </button>
+        </form>
+
+        <div id="confirm" class="step hidden">
+          <div class="callout">
+            <span class="callout-label">Signing in</span>
+            <strong class="callout-client" id="client-name">
+              A device
+            </strong>
+          </div>
+
+          <p class="lead">
+            You entered the code from this device's screen, which is what proves
+            you can see it. Approve only if you started this sign-in.
+          </p>
+
+          <p class="error hidden" id="error" role="alert" />
+
+          <div class="actions">
+            <button class="btn primary" id="approve" type="button">
+              Approve
+            </button>
+            <button class="btn ghost" id="deny" type="button">
+              Deny
             </button>
           </div>
-          <form id="lookup" class="step hidden">
-            <p class="lead">Enter the code shown on the other device.</p>
+        </div>
 
-            <p class="lead">Enter the code shown on the other device.</p>
-            <label class="field">
-              <span>Code from the screen</span>
-              <input
-                id="code"
-                name="user_code"
-                value={prefilled}
-                placeholder="WDJB"
-                maxlength="8"
-                enterkeyhint="go"
-                autocomplete="one-time-code"
-                autocorrect="off"
-                autocapitalize="characters"
-                spellcheck="false"
-                required
-              />
-            </label>
-            <button class="btn primary" type="submit">Continue</button>
-          </form>
+        <p
+          class="outcome hidden"
+          id="outcome"
+          role="status"
+          aria-live="polite"
+        />
 
-          <div id="confirm" class="step hidden">
-            <div class="callout">
-              <span class="callout-label">Signing in</span>
-              <strong class="callout-client" id="client-name">A device</strong>
-            </div>
-
-            <p class="lead">
-              You entered the code from this device's screen, which is what
-              proves you can see it. Approve only if you started this sign-in.
-            </p>
-
-            <p class="error hidden" id="error" role="alert" />
-
-            <div class="actions">
-              <button class="btn primary" id="approve" type="button">
-                Approve
-              </button>
-              <button class="btn ghost" id="deny" type="button">Deny</button>
-            </div>
-          </div>
-
-          <p class="outcome hidden" id="outcome" role="status" aria-live="polite" />
-
-          <p class="who">
-            Signed in as <strong>{subject}</strong>
-          </p>
-        </section>
-      )
-    }
+        <p class="who">
+          Signed in as <strong>{subject}</strong>
+        </p>
+      </section>
+    )}
   </main>
 </Base>
 
@@ -264,7 +275,8 @@ const subject = authenticate(Astro.request);
     // the user scans or types, which is the path they were on anyway.
     consumeLaunchTarget((href) => {
       const link = parseApprovalLink(href);
-      if (link && client.state === `idle`) void client.submitCode(link.userCode);
+      if (link && client.state === `idle`)
+        void client.submitCode(link.userCode);
     });
 
     $(`use-code`).addEventListener(`click`, showCodeEntry);
@@ -435,7 +447,6 @@ const subject = authenticate(Astro.request);
     color: var(--ink-dim);
     text-align: center;
   }
-
 
   .callout {
     display: grid;
