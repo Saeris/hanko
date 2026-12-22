@@ -204,7 +204,6 @@ export class DeviceAuthClient {
         break;
       }
 
-      // oxlint-disable-next-line no-await-in-loop -- polling: each wait and request depends on the previous response (RFC 8628 interval and slow_down)
       await this.#sleep(this.#context.intervalSeconds * 1000, signal);
       if (signal?.aborted) {
         this.#send({ type: `ABORT` });
@@ -212,7 +211,6 @@ export class DeviceAuthClient {
       }
 
       this.#send({ type: `TICK` });
-      // oxlint-disable-next-line no-await-in-loop -- polling: the next iteration reads the state this request settles
       await this.#poll(signal);
     }
 
@@ -378,7 +376,7 @@ export const requestDeviceAuthorization = async ({
   if (!res.ok) throw new Error(`device authorization failed: ${res.status}`);
 
   const body: unknown = await res.json();
-  // Fail loud at the boundary (CLAUDE.md Rule 11). Without the required fields
+  // Fail loud at the boundary. Without the required fields
   // the device screen would render a blank code and an unscannable QR, with no
   // hint as to why — far worse than an error naming the bad response.
   if (!isDeviceAuthorizationResponse(body)) {

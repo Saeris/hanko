@@ -157,8 +157,8 @@ export const transformForSymbol = (
   // `sampleGrid` has to map module indices into that range rather than
   // treating (0, 0) as the corner of the symbol — getting this wrong offsets
   // every sample by 3.5 modules and reads a plausible grid of nonsense.
-  void offset;
-  void far;
+  offset;
+  far;
 
   return squareToQuadrilateral(
     finders.topLeft.center,

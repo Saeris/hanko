@@ -495,7 +495,7 @@ export const refineBottomRight = (
   // A degenerate ratio means the version table and the size disagree; trust
   // the fallback rather than producing a wild corner.
   if (!Number.isFinite(scale) || scale <= 0) return fallback;
-  void fromCorner;
+  fromCorner;
 
   return {
     x: finders.topLeft.center.x + (found.x - finders.topLeft.center.x) * scale,

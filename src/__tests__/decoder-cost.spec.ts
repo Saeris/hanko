@@ -98,7 +98,7 @@ describe(`decoder cost`, () => {
       const data = new Uint8ClampedArray(width * height);
       let state = 1;
       for (let i = 0; i < data.length; i++) {
-        state = (state * 1_103_515_245 + 12_345) & 0x7f_ff_ff_ff;
+        state = (state * 1_103_515_245 + 12_345) & 0x7fffffff;
         data[i] = (state >> 16) & 0xff;
       }
 

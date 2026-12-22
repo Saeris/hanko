@@ -16,8 +16,7 @@ import { join } from "node:path";
 import sharp from "sharp";
 // oxlint-disable no-bitwise -- luma weights and the jitter index are bitwise
 // arithmetic by nature.
-// oxlint-disable no-await-in-loop -- fixtures load sequentially on purpose:
-// parallel reads would contend for disk and skew the warm-up this measures.
+// Files are read one at a time: parallel reads would contend for disk and skew the warm-up this measures.
 import { createQrDecoder, toGray } from "../dist/scan/index.mjs";
 
 const ROOT = "C:/GitHub/@saeris/hanko/.corpus/qrcodes/detection";
