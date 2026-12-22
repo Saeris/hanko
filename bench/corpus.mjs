@@ -16,8 +16,7 @@
  *   node bench/corpus.mjs --budget 120     with a time budget
  */
 
-// oxlint-disable no-await-in-loop -- directory listing and decoding are
-// sequential on purpose: parallelism here is across WORKERS, and doing more
+// Sequential on purpose: parallelism here is across WORKERS, and doing more
 // at once inside one worker would just contend for the same core.
 import { readdir } from "node:fs/promises";
 import { availableParallelism } from "node:os";

@@ -11,7 +11,7 @@ const dataOf = (length: number, seed: number): number[] => {
   const out: number[] = [];
   let x = seed;
   for (let i = 0; i < length; i++) {
-    x = (x * 1_103_515_245 + 12_345) & 0x7f_ff_ff_ff;
+    x = (x * 1_103_515_245 + 12_345) & 0x7fffffff;
     out.push((x >> 16) & 0xff);
   }
   return out;

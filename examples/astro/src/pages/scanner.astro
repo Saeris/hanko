@@ -24,40 +24,60 @@ import Base from "../layouts/Base.astro";
       <div class="reticle" aria-hidden="true"></div>
     </div>
 
-    <p id="status" role="status">Starting the camera…</p>
+    <p id="status" role="status">
+      Starting the camera…
+    </p>
 
     <section id="result" hidden>
       <h2>Decoded</h2>
 
       <dl>
         <dt>Type</dt>
-        <dd><output id="format"></output></dd>
+        <dd>
+          <output id="format"></output>
+        </dd>
 
         <dt>Raw</dt>
-        <dd><output id="raw"></output></dd>
+        <dd>
+          <output id="raw"></output>
+        </dd>
 
-        <dt id="meaning-label" hidden>Prefix</dt>
+        <dt id="meaning-label" hidden>
+          Prefix
+        </dt>
         <dd id="meaning" hidden></dd>
 
         <dt>As a link</dt>
-        <dd id="link-row"><span id="not-a-link">not a URL</span></dd>
+        <dd id="link-row">
+          <span id="not-a-link">not a URL</span>
+        </dd>
       </dl>
 
       <p class="actions">
-        <button id="copy" type="button">Copy</button>
-        <button id="again" type="button">Scan again</button>
+        <button id="copy" type="button">
+          Copy
+        </button>
+        <button id="again" type="button">
+          Scan again
+        </button>
       </p>
     </section>
 
     <details id="diagnostics">
       <summary>Diagnostics</summary>
       <dl class="stats">
-        <dt>Camera</dt><dd id="stat-camera">—</dd>
-        <dt>Frames</dt><dd id="stat-frames">0</dd>
-        <dt>Decode</dt><dd id="stat-decode">—</dd>
-        <dt>Worker</dt><dd id="stat-worker">—</dd>
+        <dt>Camera</dt>
+        <dd id="stat-camera">—</dd>
+        <dt>Frames</dt>
+        <dd id="stat-frames">0</dd>
+        <dt>Decode</dt>
+        <dd id="stat-decode">—</dd>
+        <dt>Worker</dt>
+        <dd id="stat-worker">—</dd>
       </dl>
-      <p><a href="/scanner-debug">deeper diagnostics</a></p>
+      <p>
+        <a href="/scanner-debug">deeper diagnostics</a>
+      </p>
     </details>
   </main>
 </Base>
@@ -159,9 +179,7 @@ import Base from "../layouts/Base.astro";
   const asLink = (value: string): URL | null => {
     try {
       const url = new URL(value);
-      return url.protocol === `http:` || url.protocol === `https:`
-        ? url
-        : null;
+      return url.protocol === `http:` || url.protocol === `https:` ? url : null;
     } catch {
       return null;
     }

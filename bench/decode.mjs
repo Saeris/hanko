@@ -7,8 +7,7 @@
  * that is where the decoder spends its time and where the retry ladder is
  * fully exercised.
  */
-// oxlint-disable no-await-in-loop -- loading fixtures sequentially is
-// deliberate: parallel reads would contend for disk and skew the warm-up.
+// Files are read one at a time: parallel reads would contend for disk and skew the warm-up.
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";

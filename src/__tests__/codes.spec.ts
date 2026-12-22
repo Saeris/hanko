@@ -78,7 +78,7 @@ describe(`generateUserCode`, () => {
   });
 
   it(`rejects nonsensical configuration loudly`, () => {
-    // WHY: CLAUDE.md Rule 11 — a zero-length or single-character code would
+    // WHY: fail loud — a zero-length or single-character code would
     // silently produce an unguessable-by-accident but trivially brute-forced
     // credential.
     expect(() => generateUserCode({ length: 0 })).toThrow(RangeError);
