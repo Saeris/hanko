@@ -20,6 +20,7 @@ import {
   pollTransition,
   type PollContext,
   type PollEvent,
+  type PollFailure,
   type PollState
 } from "../machine.js";
 import { DEVICE_CODE_GRANT_TYPE } from "../types.js";
@@ -45,7 +46,7 @@ export interface PollHooks {
    * show the changed cadence rather than a stale one.
    */
   onSlowDown?: (intervalSeconds: number, context: PollContext) => void;
-  /** A request failed at the network level. The flow continues. */
+  /** A request failed at the network level, or the server answered 429 or 5xx. The flow continues. */
   onNetworkError?: (error: unknown, context: PollContext) => void;
 }
 
@@ -74,13 +75,16 @@ export const sleep = async (
   });
 };
 
+/** RFC 8628 §3.2: the client MUST use this when the server names no interval. */
+const DEFAULT_INTERVAL_SECONDS = 5;
+
 export interface DeviceAuthClientOptions {
   /** Token endpoint URL. */
   tokenUrl: string;
   /** From the authorization response. */
   deviceCode: string;
-  /** Seconds between polls, from the authorization response. */
-  interval: number;
+  /** Seconds between polls, from the authorization response. Defaults to 5. */
+  interval?: number;
   /** Seconds until both codes die, from the authorization response. */
   expiresIn: number;
   /** Sent as `client_id` when the host app tracks clients. */
@@ -105,19 +109,68 @@ export type AuthorizationOutcome =
   | { status: `authorized`; tokens: TokenEndpointResponse }
   | { status: `denied` }
   | { status: `expired` }
+  | { status: `failed`; error: PollFailure }
   | { status: `aborted` };
 
 /**
  * Read the `error` field of a token response.
  *
- * Returns `undefined` only when the field is genuinely absent — that is the
- * success signal. A present-but-non-string value is reported as a placeholder
- * so it maps to the unknown-code branch and keeps polling, rather than being
- * mistaken for success.
+ * Returns `undefined` only when the field is genuinely absent — that is the success signal. A present-but-non-string value is reported as a placeholder so it maps to the unknown-code branch and fails, rather than being mistaken for success.
  */
 const errorCode = (body: object): string | undefined => {
   if (!(`error` in body)) return undefined;
   return typeof body.error === `string` ? body.error : `malformed_error`;
+};
+
+/**
+ * Read a response body, or `undefined` when an error response is not JSON.
+ *
+ * An error page is often HTML, and its status still says what happened. Only a parse failure is absorbed: a connection that drops mid-body rejects with something else, and has to stay a network error.
+ */
+const readBody = async (res: Response): Promise<unknown> => {
+  try {
+    return await res.json();
+  } catch (error) {
+    if (!res.ok && error instanceof SyntaxError) return undefined;
+    throw error;
+  }
+};
+
+/**
+ * Map a token-endpoint response to a poll event.
+ *
+ * The spec's own codes win over the status, because RFC 8628 sends even "keep going" as a 400. Without one, 429 and 5xx are the server having trouble, which passes; any other non-2xx will answer the same way next time.
+ */
+const eventForResponse = (res: Response, body: unknown): PollEvent => {
+  const fields =
+    typeof body === `object` && body !== null && !Array.isArray(body)
+      ? body
+      : {};
+  const code = errorCode(fields);
+  const description =
+    `error_description` in fields &&
+    typeof fields.error_description === `string`
+      ? fields.error_description
+      : undefined;
+  const event = eventForTokenError(code, description);
+
+  if (event.type !== `SUCCESS` && event.type !== `FAILED`) return event;
+
+  if (!res.ok) {
+    if (res.status === 429 || res.status >= 500) {
+      return { type: `NETWORK_ERROR` };
+    }
+    return code === undefined
+      ? { type: `FAILED`, error: { code: `http_${res.status}` } }
+      : event;
+  }
+
+  // The payload belongs to the host, so no particular field can be required, but a body with no fields at all carries no credential. Retrying is the safe reading: treating it as success would sign the device in on garbage, and treating it as denial would blame the user for a broken endpoint.
+  if (Object.keys(fields).length === 0) {
+    return { type: `AUTHORIZATION_PENDING` };
+  }
+
+  return event;
 };
 
 export class DeviceAuthClient {
@@ -136,7 +189,7 @@ export class DeviceAuthClient {
   constructor({
     tokenUrl,
     deviceCode,
-    interval,
+    interval = DEFAULT_INTERVAL_SECONDS,
     expiresIn,
     clientId,
     hooks = {},
@@ -148,7 +201,8 @@ export class DeviceAuthClient {
     this.#deviceCode = deviceCode;
     this.#clientId = clientId;
     this.#hooks = hooks;
-    this.#fetch = fetchImpl;
+    // Wrapped because `this.#fetch(...)` passes the client as the receiver, and a browser's native fetch throws "Illegal invocation" for any receiver but the global.
+    this.#fetch = async (input, init) => fetchImpl(input, init);
     this.#now = now;
     this.#sleep = sleepImpl;
     this.#context = {
@@ -219,9 +273,10 @@ export class DeviceAuthClient {
 
   /** One request, mapped to an event. */
   async #poll(signal?: AbortSignal): Promise<void> {
+    let res: Response;
     let body: unknown;
     try {
-      const res = await this.#fetch(this.#tokenUrl, {
+      res = await this.#fetch(this.#tokenUrl, {
         method: `POST`,
         headers: { "content-type": `application/x-www-form-urlencoded` },
         body: new URLSearchParams({
@@ -231,7 +286,7 @@ export class DeviceAuthClient {
         }),
         signal
       });
-      body = await res.json();
+      body = await readBody(res);
     } catch (error) {
       if (signal?.aborted) {
         this.#send({ type: `ABORT` });
@@ -245,26 +300,14 @@ export class DeviceAuthClient {
       return;
     }
 
-    // A non-object body cannot be a token response. Retrying is the safe
-    // reading: treating it as success would sign the device in on garbage, and
-    // treating it as denial would blame the user for a broken endpoint.
-    if (typeof body !== `object` || body === null) {
-      this.#send({ type: `AUTHORIZATION_PENDING` });
-      this.#hooks.onPending?.(this.context);
-      return;
-    }
-
-    const response: TokenEndpointResponse = { ...body };
-    // Only `error` is interpreted, and `errorCode` distinguishes "absent"
-    // (success) from "present but not a string" (malformed). Collapsing the
-    // second into the first would read a broken response as success and sign
-    // the device in on garbage.
-    const event = eventForTokenError(errorCode(body));
+    const event = eventForResponse(res, body);
 
     // Captured before the transition so the terminal outcome can return it;
     // the body is the host app's credential payload, passed through
     // uninterpreted.
-    if (event.type === `SUCCESS`) this.#tokens = response;
+    if (event.type === `SUCCESS` && typeof body === `object`) {
+      this.#tokens = { ...body };
+    }
 
     this.#send(event);
 
@@ -272,6 +315,11 @@ export class DeviceAuthClient {
       this.#hooks.onPending?.(this.context);
     } else if (event.type === `SLOW_DOWN`) {
       this.#hooks.onSlowDown?.(this.#context.intervalSeconds, this.context);
+    } else if (event.type === `NETWORK_ERROR`) {
+      this.#hooks.onNetworkError?.(
+        new Error(`token endpoint returned ${res.status}`),
+        this.context
+      );
     }
   }
 
@@ -285,6 +333,12 @@ export class DeviceAuthClient {
       }
       case `expired`: {
         return { status: `expired` };
+      }
+      case `failed`: {
+        return {
+          status: `failed`,
+          error: this.#context.error ?? { code: `unknown` }
+        };
       }
       case `aborted`: {
         return { status: `aborted` };
@@ -338,20 +392,27 @@ export const pollUntilAuthorized = async ({
 /**
  * Narrow an arbitrary JSON body to a device-authorization response.
  *
- * A predicate rather than a cast: the two fields the device screen cannot
- * render without are actually checked, so the narrowing is proven rather than
- * asserted. The optional fields are left unverified — a missing `interval` has
- * a spec default, and a missing `verification_uri_complete` only costs the QR.
+ * A predicate rather than a cast: the four fields RFC 8628 §3.2 requires are actually checked, so the narrowing is proven rather than asserted. `interval` may be absent, which `requestDeviceAuthorization` fills in, but a value that is present has to be one a timer can wait out. `verification_uri_complete` is left unverified, since a missing one only costs the QR.
  */
 const isDeviceAuthorizationResponse = (
   body: unknown
-): body is DeviceAuthorizationResponse =>
+): body is Omit<DeviceAuthorizationResponse, `interval`> & {
+  interval?: number;
+} =>
   typeof body === `object` &&
   body !== null &&
   `device_code` in body &&
   typeof body.device_code === `string` &&
   `user_code` in body &&
-  typeof body.user_code === `string`;
+  typeof body.user_code === `string` &&
+  `verification_uri` in body &&
+  typeof body.verification_uri === `string` &&
+  `expires_in` in body &&
+  typeof body.expires_in === `number` &&
+  (!(`interval` in body) ||
+    (typeof body.interval === `number` &&
+      Number.isFinite(body.interval) &&
+      body.interval > 0));
 
 /** Convenience: start a flow against the host's device-authorization endpoint. */
 export const requestDeviceAuthorization = async ({
@@ -380,7 +441,9 @@ export const requestDeviceAuthorization = async ({
   // the device screen would render a blank code and an unscannable QR, with no
   // hint as to why — far worse than an error naming the bad response.
   if (!isDeviceAuthorizationResponse(body)) {
-    throw new Error(`device authorization returned an unexpected body`);
+    throw new Error(
+      `device authorization returned an unexpected body: device_code, user_code, verification_uri and expires_in are required, and interval must be a positive number when present`
+    );
   }
-  return body;
+  return { ...body, interval: body.interval ?? DEFAULT_INTERVAL_SECONDS };
 };

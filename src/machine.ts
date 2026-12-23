@@ -97,7 +97,7 @@ export const isGrantSettled = (state: GrantState): boolean =>
  *
  * States mirror what the screen is doing, so a UI can render directly from
  * them: `waiting` is the gap between polls, `polling` is a request in flight.
- * The three terminal states are the outcomes the screen must show.
+ * The terminal states are the outcomes the screen must show.
  */
 export type PollState =
   | `idle`
@@ -106,7 +106,17 @@ export type PollState =
   | `authorized`
   | `denied`
   | `expired`
+  /** The token endpoint refused in a way that retrying cannot fix. */
+  | `failed`
   | `aborted`;
+
+/** Why a flow ended in `failed`. */
+export interface PollFailure {
+  /** The OAuth error code, or `http_<status>` when the response carried none. */
+  code: string;
+  /** The server's `error_description`, when it sent one. */
+  description?: string;
+}
 
 /**
  * Events driving the poll loop.
@@ -121,6 +131,8 @@ export type PollEvent =
   | { type: `SLOW_DOWN` }
   | { type: `ACCESS_DENIED` }
   | { type: `EXPIRED_TOKEN` }
+  /** Any other error. Carries the reason, because "failed" alone is not actionable. */
+  | { type: `FAILED`; error: PollFailure }
   /** A response with no `error` — the grant was redeemed. */
   | { type: `SUCCESS` }
   /** Network failure. Distinct from SLOW_DOWN: congestion, not policy. */
@@ -151,10 +163,11 @@ const POLL_TRANSITIONS: {
     SUCCESS: `authorized`,
     ACCESS_DENIED: `denied`,
     EXPIRED_TOKEN: `expired`,
+    FAILED: `failed`,
     DEADLINE: `expired`,
     ABORT: `aborted`
   }
-  // authorized, denied, expired, aborted: terminal.
+  // authorized, denied, expired, failed, aborted: terminal.
 };
 
 /**
@@ -171,6 +184,8 @@ export interface PollContext {
   deadline: number;
   /** Polls attempted. Useful for UI ("still waiting…") and diagnostics. */
   attempts: number;
+  /** Why the flow failed. Set only in the `failed` state. */
+  error?: PollFailure;
 }
 
 export const canTransitionPoll = (
@@ -226,8 +241,10 @@ export const pollContextTransition = (
     case `AUTHORIZATION_PENDING`: {
       return { ...context, attempts: context.attempts + 1 };
     }
-    // Lifecycle and terminal events carry no cadence change: the interval a
-    // flow ended on is not information anyone needs afterwards.
+    case `FAILED`: {
+      return { ...context, error: event.error };
+    }
+    // The other lifecycle and terminal events carry no cadence change: the interval a flow ended on is not information anyone needs afterwards.
     case `START`:
     case `TICK`:
     case `SUCCESS`:
@@ -244,12 +261,12 @@ export const pollContextTransition = (
 /**
  * Map a token-endpoint response's `error` field to a poll event.
  *
- * `undefined` means success. An unrecognized code maps to
- * `AUTHORIZATION_PENDING` rather than success or failure: an unknown code is
- * not evidence the user decided anything, and the deadline still bounds the
- * loop. Treating it as success would sign the device in on a garbage payload.
+ * `undefined` means success. RFC 8628 §3.5 continues only on `authorization_pending` and `slow_down`, so every code not named here is `FAILED`: neither a sign-in nor a denial, since the user decided nothing, but not worth asking again either.
  */
-export const eventForTokenError = (error: string | undefined): PollEvent => {
+export const eventForTokenError = (
+  error: string | undefined,
+  description?: string
+): PollEvent => {
   switch (error) {
     case undefined: {
       return { type: `SUCCESS` };
@@ -267,7 +284,7 @@ export const eventForTokenError = (error: string | undefined): PollEvent => {
       return { type: `EXPIRED_TOKEN` };
     }
     default: {
-      return { type: `AUTHORIZATION_PENDING` };
+      return { type: `FAILED`, error: { code: error, description } };
     }
   }
 };

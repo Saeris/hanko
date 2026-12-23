@@ -168,6 +168,7 @@ const TERMINAL_POLL_STATES: PollState[] = [
   `authorized`,
   `denied`,
   `expired`,
+  `failed`,
   `aborted`
 ];
 
@@ -280,6 +281,14 @@ describe(`poll context`, () => {
       })
     ).toEqual(context({ intervalSeconds: 5 }));
   });
+
+  it(`keeps the reason a flow failed`, () => {
+    // WHY: "failed" alone cannot be acted on. Observers receive the context, so this is how a UI or a log learns which error ended the flow.
+    const error = { code: `invalid_client`, description: `unknown client` };
+    expect(pollContextTransition(context(), { type: `FAILED`, error })).toEqual(
+      context({ error })
+    );
+  });
 });
 
 describe(`eventForTokenError`, () => {
@@ -300,13 +309,21 @@ describe(`eventForTokenError`, () => {
     });
   });
 
-  it(`keeps polling on an unrecognized code`, () => {
-    // WHY: a non-standard error (a proxy injecting `rate_limited`, say) is not
-    // evidence the user decided anything. Reading it as success would sign the
-    // device in on a garbage payload; reading it as denial would blame the user
-    // for a broken endpoint.
-    expect(eventForTokenError(`rate_limited`)).toEqual({
-      type: `AUTHORIZATION_PENDING`
-    });
+  it(`stops on any other code, because only two mean "ask again"`, () => {
+    // WHY: RFC 8628 §3.5 names `authorization_pending` and `slow_down` as the only errors a client continues on. This used to keep polling, on the reasoning that an unknown code says nothing about the user's decision. That holds, and is why the result is neither success nor denial, but it does not make a retry useful: `invalid_client` stays wrong however often it is sent, and the DPoP draft uses `invalid_grant` for a mismatched proof key, which a client must not answer by retrying.
+    for (const code of [
+      `invalid_grant`,
+      `invalid_client`,
+      `invalid_request`,
+      `unsupported_grant_type`,
+      `some_future_code`
+    ]) {
+      const event = eventForTokenError(code, `why`);
+      expect(event).toEqual({
+        type: `FAILED`,
+        error: { code, description: `why` }
+      });
+      expect(pollTransition(`polling`, event)).toBe(`failed`);
+    }
   });
 });

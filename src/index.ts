@@ -45,6 +45,7 @@ export type {
   GrantState,
   PollContext,
   PollEvent,
+  PollFailure,
   PollState
 } from "./machine.js";
 
