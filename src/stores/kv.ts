@@ -54,7 +54,7 @@ export interface KeyValueAdapter {
    *
    * The comparison and the write must be one atomic operation on the service. A `get` followed by a `set` here brings back every race this method exists to close.
    *
-   * **Turn off automatic retries for this call.** When a write is applied but the reply is lost, a client that sends it again finds its own value there, and gets told "not set" about a write that happened. The approval that write was delivering is then reported as expired. Let the error through instead: hanko promises to deliver an approval at most once, so a lost reply can lose one but never repeat it. With `ioredis` that is `autoResendUnfulfilledCommands: false`, and with `@upstash/redis` it is `retry: false`.
+   * **Turn off automatic retries for this call.** When a write is applied but the reply is lost, a client that sends it again finds its own value there, and gets told "not set" about a write that happened. The approval that write was delivering is then reported as expired. Let the error through instead: hanko promises to deliver an approval at most once, so a lost reply can lose one but never repeat it. With `ioredis` that is `autoResendUnfulfilledCommands: false`, and with `@upstash/redis` it is `retry: { retries: 0 }`. Its `retry: false` still sends a failed request a second time before version 1.41.1.
    *
    * `ttlSeconds` is when the service may drop the key. A service without expiry may ignore it, at the cost of keeping every grant's record. User codes are given out again either way, once the grant that held one is past its deadline.
    */
