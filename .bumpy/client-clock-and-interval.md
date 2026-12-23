@@ -8,6 +8,8 @@ Fix the device client giving up when the wall clock jumps, as it does on a Raspb
 
 Fix a request that never settles keeping the flow open for good. Each poll is given up after 30 seconds, or when the code expires if that is sooner, and counts as a network error.
 
+Fix `requestDeviceAuthorization` hanging for good when the server never answers, which left the device with nothing on its screen. It now gives up after 30 seconds, or the `timeoutSeconds` you pass, and takes a `signal` to stop it sooner. A timeout rejects with the new `RequestTimeoutError`, so you can retry that and not a refusal. A poll that times out hands the same error to `onNetworkError`.
+
 Fix the backoff after a network error shortening an interval of more than 60 seconds, and staying in force after the server was reachable again. `PollContext` has a new field, `serverIntervalSeconds`, which code that builds one for `pollContextTransition` has to supply.
 
 Fix a hook that throws or rejects ending the flow, which could lose the tokens of a sign-in that had just worked. `PollHooks` and `ApprovalHooks` have a new `onHookError`, and log to the console without one.

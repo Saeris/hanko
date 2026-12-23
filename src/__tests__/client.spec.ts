@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   DeviceAuthClient,
+  RequestTimeoutError,
   pollUntilAuthorized,
   requestDeviceAuthorization,
   sleep,
@@ -534,11 +535,13 @@ describe(`waiting`, () => {
     // WHY: a connection can hang open for good when a router dies. Nothing else in the loop runs while it does, so the screen kept showing a code that had expired long ago. The stub ignores its signal, as some fetch replacements do.
     vi.useFakeTimers();
     const signals: (AbortSignal | null | undefined)[] = [];
+    const onNetworkError = vi.fn<NonNullable<PollHooks[`onNetworkError`]>>();
     const outcome = vi.fn<(result: unknown) => void>();
     const run = async () => {
       outcome(
         await pollUntilAuthorized({
           ...base,
+          hooks: { onNetworkError },
           expiresIn: 60,
           fetchImpl: async (_url, init) => {
             signals.push(init?.signal);
@@ -555,6 +558,10 @@ describe(`waiting`, () => {
     await vi.advanceTimersByTimeAsync(44_000);
     expect(signals).toHaveLength(1);
     expect(signals[0]?.aborted).toBe(true);
+    expect(onNetworkError).toHaveBeenCalledExactlyOnceWith(
+      expect.any(RequestTimeoutError),
+      expect.anything()
+    );
     await vi.advanceTimersByTimeAsync(2000);
     expect(signals).toHaveLength(2);
 
@@ -629,6 +636,109 @@ describe(`requestDeviceAuthorization`, () => {
         ).rejects.toThrow(/unexpected body/u);
       }
     }
+  });
+
+  it(`gives up on a server that never answers, with an error of its own`, async () => {
+    // WHY: this is the first thing a device does, so while it hangs there is nothing on the screen at all. The caller has to be able to retry this one and not a refusal, which would only be refused again. The stubs ignore their signal, as some fetch replacements do.
+    vi.useFakeTimers();
+    const hangs: (typeof fetch)[] = [
+      async () => new Promise<Response>(() => {}),
+      // Headers arrive and the body never does.
+      async () => {
+        const res = new Response(`{}`);
+        vi.spyOn(res, `json`).mockReturnValue(new Promise(() => {}));
+        return res;
+      }
+    ];
+    for (const hang of hangs) {
+      for (const timeoutSeconds of [undefined, 5]) {
+        const failed = vi.fn<(error: unknown) => void>();
+        const fetchImpl = vi.fn<typeof fetch>(hang);
+        const start = async (): Promise<void> => {
+          try {
+            await requestDeviceAuthorization({
+              authorizationUrl: `https://example.com/authorize`,
+              timeoutSeconds,
+              fetchImpl
+            });
+          } catch (error) {
+            failed(error);
+          }
+        };
+        void start();
+
+        await vi.advanceTimersByTimeAsync((timeoutSeconds ?? 30) * 1000 - 1);
+        expect(failed).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(failed).toHaveBeenCalledExactlyOnceWith(
+          expect.any(RequestTimeoutError)
+        );
+        // So that a fetch which does listen closes its connection.
+        expect(fetchImpl.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      }
+    }
+    vi.useRealTimers();
+
+    const refused = requestDeviceAuthorization({
+      authorizationUrl: `https://example.com/authorize`,
+      fetchImpl: stubHttp([[400, `{"error":"invalid_client"}`]])
+    });
+    await expect(refused).rejects.toThrow(/400/u);
+    await expect(refused).rejects.not.toBeInstanceOf(RequestTimeoutError);
+  });
+
+  it(`stops when the caller does, with the caller's reason`, async () => {
+    // WHY: a screen that was dismissed must not report a timeout half a minute later, or start a sign-in nobody will see.
+    const reason = new Error(`screen closed`);
+    for (const early of [true, false]) {
+      const controller = new AbortController();
+      if (early) controller.abort(reason);
+      const fetchImpl = vi.fn<typeof fetch>(
+        async () => new Promise<Response>(() => {})
+      );
+      const pending = requestDeviceAuthorization({
+        authorizationUrl: `https://example.com/authorize`,
+        signal: controller.signal,
+        fetchImpl
+      });
+      controller.abort(reason);
+      await expect(pending).rejects.toBe(reason);
+      expect(fetchImpl).toHaveBeenCalledTimes(early ? 0 : 1);
+    }
+  }, 1000);
+
+  it(`refuses a timeout that is not one`, async () => {
+    // WHY: a timer given NaN or more than it can hold fires at once, so every sign-in would fail before the server could answer.
+    for (const timeoutSeconds of [
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY
+    ]) {
+      await expect(
+        requestDeviceAuthorization({
+          authorizationUrl: `https://example.com/authorize`,
+          timeoutSeconds,
+          fetchImpl: stubHttp([[200, JSON.stringify(valid)]])
+        }),
+        `timeoutSeconds: ${timeoutSeconds}`
+      ).rejects.toThrow(RangeError);
+    }
+
+    vi.useFakeTimers();
+    const outcome = requestDeviceAuthorization({
+      authorizationUrl: `https://example.com/authorize`,
+      timeoutSeconds: 3_000_000,
+      fetchImpl: async () => {
+        await sleep(1000);
+        return Response.json(valid);
+      }
+    });
+    await Promise.all([
+      expect(outcome).resolves.toEqual(valid),
+      vi.advanceTimersByTimeAsync(1000)
+    ]);
+    vi.useRealTimers();
   });
 
   it(`fills in the spec's 5 seconds when the server omits the interval`, async () => {

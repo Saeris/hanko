@@ -88,8 +88,21 @@ export const sleep = async (
   }
 };
 
+/** No complete response in the time a request may take. Asking again may work, where a refusal would only be repeated. */
+export class RequestTimeoutError extends Error {
+  override readonly name = `RequestTimeoutError`;
+
+  constructor(ms: number) {
+    super(`no response in ${ms} ms`);
+  }
+}
+
+/** Why `signal` was aborted, with a stand-in for WebViews too old to record it. */
+const abortReason = (signal: AbortSignal): unknown =>
+  signal.reason ?? new Error(`aborted by the caller`);
+
 /**
- * Run `task` with a signal that aborts when the caller's does or after `ms`, and stop waiting for it then.
+ * Run `task` with a signal that aborts when the caller's does or after `ms`, and stop waiting for it then. Rejects with the caller's reason or a `RequestTimeoutError`. Never starts `task` for a caller that has already aborted.
  *
  * Raced rather than left to the signal, because a `fetch` replacement may ignore it. Built by hand because `AbortSignal.any` is missing from the older WebViews that TV hardware ships with.
  */
@@ -98,25 +111,21 @@ const withTimeout = async <T>(
   ms: number,
   signal?: AbortSignal
 ): Promise<T> => {
+  if (signal?.aborted) throw abortReason(signal);
   const controller = new AbortController();
   const cancelled = new Promise<never>((_resolve, reject) => {
     controller.signal.addEventListener(
       `abort`,
       () =>
+        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- the caller chose the abort reason, and `fetch` rejects with it unchanged too
         reject(
-          new Error(
-            signal?.aborted
-              ? `aborted by the caller`
-              : `no response in ${ms} ms`
-          )
+          signal?.aborted ? abortReason(signal) : new RequestTimeoutError(ms)
         ),
       { once: true }
     );
   });
   const cancel = (): void => controller.abort();
   signal?.addEventListener(`abort`, cancel, { once: true });
-  // An abort that already happened fires no event.
-  if (signal?.aborted) cancel();
   const id = setTimeout(cancel, ms);
 
   try {
@@ -133,7 +142,7 @@ const DEFAULT_INTERVAL_SECONDS = 5;
 /** The shortest wait between polls, whatever the interval says. */
 const MIN_INTERVAL_SECONDS = 1;
 
-/** How long one request may take. Also ends with the code, if that is sooner. */
+/** How long one request may take. A poll also ends with the code, if that is sooner. */
 const REQUEST_TIMEOUT_MS = 30_000;
 
 /**
@@ -509,29 +518,52 @@ const isDeviceAuthorizationResponse = (
   (!(`interval` in body) ||
     (typeof body.interval === `number` && isDuration(body.interval)));
 
-/** Convenience: start a flow against the host's device-authorization endpoint. */
+/**
+ * Convenience: start a flow against the host's device-authorization endpoint.
+ *
+ * Rejects with a `RequestTimeoutError` when the server takes too long, with the signal's reason when the caller aborts, and with another error when the server refuses or its answer cannot be used.
+ */
 export const requestDeviceAuthorization = async ({
   authorizationUrl,
   clientId,
   scope,
+  signal,
+  timeoutSeconds = REQUEST_TIMEOUT_MS / 1000,
   fetchImpl = fetch
 }: {
   authorizationUrl: string;
   clientId?: string;
   scope?: string;
+  /** Gives the request up, for a screen that closes before the code arrives. */
+  signal?: AbortSignal;
+  /** Seconds the whole response may take, body included. Defaults to 30. Must be positive and finite. */
+  timeoutSeconds?: number;
   fetchImpl?: typeof fetch;
 }): Promise<DeviceAuthorizationResponse> => {
-  const res = await fetchImpl(authorizationUrl, {
-    method: `POST`,
-    headers: { "content-type": `application/x-www-form-urlencoded` },
-    body: new URLSearchParams({
-      ...(clientId === undefined ? {} : { client_id: clientId }),
-      ...(scope === undefined ? {} : { scope })
-    })
-  });
-  if (!res.ok) throw new Error(`device authorization failed: ${res.status}`);
-
-  const body: unknown = await res.json();
+  if (!isDuration(timeoutSeconds)) {
+    throw new RangeError(
+      `timeoutSeconds must be a positive number of seconds, got ${timeoutSeconds}`
+    );
+  }
+  const body = await withTimeout(
+    async (requestSignal): Promise<unknown> => {
+      const res = await fetchImpl(authorizationUrl, {
+        method: `POST`,
+        headers: { "content-type": `application/x-www-form-urlencoded` },
+        body: new URLSearchParams({
+          ...(clientId === undefined ? {} : { client_id: clientId }),
+          ...(scope === undefined ? {} : { scope })
+        }),
+        signal: requestSignal
+      });
+      if (!res.ok) {
+        throw new Error(`device authorization failed: ${res.status}`);
+      }
+      return res.json();
+    },
+    Math.min(timeoutSeconds * 1000, MAX_TIMER_MS),
+    signal
+  );
   // Fail loud at the boundary. Without the required fields
   // the device screen would render a blank code and an unscannable QR, with no
   // hint as to why — far worse than an error naming the bad response.
