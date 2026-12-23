@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { KvDeviceGrantStore } from "../stores/kv.js";
 import type { KeyValueAdapter } from "../stores/kv.js";
 import { MemoryDeviceGrantStore } from "../stores/memory.js";
 import type { DeviceGrant } from "../types.js";
-import { PausableStore, STORES, fakeKv } from "./support.js";
+import { PausableStore, STORES, createClock, fakeKv } from "./support.js";
 
 const grant = (overrides: Partial<DeviceGrant> = {}): DeviceGrant => ({
   device_code: `dev-1`,
@@ -198,6 +198,86 @@ describe(`kvDeviceGrantStore`, () => {
 
     // The user-code pointer, the record, and the rewritten record.
     expect(ttls).toEqual([960, 960, 960]);
+  });
+
+  it(`gives a user code out again once its grant is over, on a service that never expires keys`, async () => {
+    // WHY: short codes are few, and such a service kept every one ever drawn. A numeric space of a million runs dry, and then no device can start a sign-in. A decided grant still holds its code until its deadline, because its device has yet to be told.
+    const clock = createClock(0);
+    const kv = fakeKv();
+    const store = new KvDeviceGrantStore({ kv, now: clock.now });
+    await store.create(grant({ expiresAt: 10_000 }));
+    await store.update(
+      grant({ expiresAt: 10_000, status: `denied` }),
+      `pending`
+    );
+    const next = (device: string) =>
+      grant({ device_code: device, expiresAt: 20_000 });
+
+    clock.advanceSeconds(9);
+    await expect(store.create(next(`dev-2`))).resolves.toBe(false);
+
+    clock.advanceSeconds(1);
+    const claims = await Promise.all([
+      store.create(next(`dev-2`)),
+      store.create(next(`dev-3`))
+    ]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    await expect(store.findByUserCode(`WDJBMJHT`)).resolves.toMatchObject({
+      device_code: claims[0] ? `dev-2` : `dev-3`
+    });
+
+    // The record can also be gone while its pointer is not.
+    kv.store.set(`hanko:user:BCDFGHJK`, `dropped`);
+    await expect(
+      store.create(grant({ device_code: `dev-4`, user_code: `BCDFGHJK` }))
+    ).resolves.toBe(true);
+  });
+
+  it(`does not mistake a grant that is still being written for one that is over`, async () => {
+    // WHY: creating takes two writes. If another request can take the code between them, the first device shows a code that signs in the second.
+    const kv = fakeKv();
+    const reached = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    let writes = 0;
+    const slow = new KvDeviceGrantStore({
+      kv: {
+        ...kv,
+        compareAndSet: async (key, expected, value, ttl) => {
+          writes += 1;
+          if (writes === 2) {
+            reached.resolve(undefined);
+            await release.promise;
+          }
+          return kv.compareAndSet(key, expected, value, ttl);
+        }
+      }
+    });
+    const first = slow.create(grant({ device_code: `dev-1` }));
+    await reached.promise;
+    const second = await new KvDeviceGrantStore({ kv }).create(
+      grant({ device_code: `dev-2` })
+    );
+    release.resolve(undefined);
+
+    await expect(first).resolves.toBe(!second);
+    await expect(
+      new KvDeviceGrantStore({ kv }).findByUserCode(`WDJBMJHT`)
+    ).resolves.toMatchObject({ device_code: second ? `dev-2` : `dev-1` });
+  });
+
+  it(`reads as much for a code that never existed as for one that did`, async () => {
+    // WHY: the answers are the same, but each read is a round trip. One against two is measurable from outside, and tells a guesser which codes were real.
+    const kv = fakeKv();
+    const get = vi.fn<KeyValueAdapter[`get`]>(async (key) => kv.get(key));
+    const store = new KvDeviceGrantStore({ kv: { ...kv, get } });
+    await store.create(grant({ status: `denied` }));
+
+    get.mockClear();
+    await store.findByUserCode(`WDJBMJHT`);
+    const known = get.mock.calls.length;
+    get.mockClear();
+    await expect(store.findByUserCode(`BCDFGHJK`)).resolves.toBeNull();
+    expect(get).toHaveBeenCalledTimes(known);
   });
 
   it(`is not beaten by a write that left the status alone`, async () => {

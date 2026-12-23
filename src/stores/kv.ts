@@ -5,6 +5,8 @@
  * instance, so a flow survives its requests landing on different workers, and
  * TTL expiry means abandoned grants cost nothing to clean up.
  *
+ * Looking up a code takes the same two reads whether or not it exists, so the time an answer takes does not say. The exception is the first request to notice that a grant has expired, which also writes that down. That is one of the reasons to limit attempts.
+ *
  * The compare-and-set is not negotiable, because the phone and the device write the same grant from different requests. Redis has it through a script, and a Durable Object gets it for free by running one request at a time. **Workers KV does not have one and cannot be used**: it is eventually consistent, so it could redeem one approval twice or lose it entirely.
  *
  * With Redis, through `ioredis`:
@@ -19,6 +21,9 @@
  *   end
  *   redis.call("SET", KEYS[1], ARGV[3], "EX", ARGV[4])
  *   return 1`;
+ *
+ * // A write must not be sent twice. See `compareAndSet`.
+ * const redis = new Redis(url, { autoResendUnfulfilledCommands: false });
  *
  * const kv: KeyValueAdapter = {
  *   get: (key) => redis.get(key),
@@ -38,13 +43,20 @@ import { keepPacing } from "./pacing.js";
 
 /** What hanko needs from a key-value service. */
 export interface KeyValueAdapter {
+  /**
+   * Read a key, or `null` when it does not exist.
+   *
+   * Must see every write that has already been confirmed, from any instance: read from the primary, not from a replica that may lag. A device polls within seconds of getting its code, and a read that misses the new grant ends its sign-in with `expired_token`. Decisions stay safe either way, since `compareAndSet` is what protects them.
+   */
   get(key: string): Promise<string | null>;
   /**
    * Set `key` to `value` only if it currently holds exactly `expected`, where `null` means it does not exist. Resolves to whether it was set.
    *
    * The comparison and the write must be one atomic operation on the service. A `get` followed by a `set` here brings back every race this method exists to close.
    *
-   * `ttlSeconds` is when the service may drop the key. A service without expiry may ignore it, at the cost of keeping every grant.
+   * **Turn off automatic retries for this call.** When a write is applied but the reply is lost, a client that sends it again finds its own value there, and gets told "not set" about a write that happened. The approval that write was delivering is then reported as expired. Let the error through instead: hanko promises to deliver an approval at most once, so a lost reply can lose one but never repeat it. With `ioredis` that is `autoResendUnfulfilledCommands: false`, and with `@upstash/redis` it is `retry: false`.
+   *
+   * `ttlSeconds` is when the service may drop the key. A service without expiry may ignore it, at the cost of keeping every grant's record. User codes are given out again either way, once the grant that held one is past its deadline.
    */
   compareAndSet(
     key: string,
@@ -141,22 +153,28 @@ export class KvDeviceGrantStore implements DeviceGrantStore {
   }
 
   async create(grant: DeviceGrant): Promise<boolean> {
-    const ttl = this.#ttl(grant);
-    // The user code first, because it is the one that collides. Claiming it is what decides the race; until the record follows, the pointer leads nowhere and the code reads as unknown.
-    const claimed = await this.#kv.compareAndSet(
-      this.#userKey(grant.user_code),
-      null,
-      grant.device_code,
-      ttl
-    );
-    if (!claimed) return false;
+    const userKey = this.#userKey(grant.user_code);
+    const holder = await this.#kv.get(userKey);
+    if (holder !== null && (await this.#isLive(holder))) return false;
 
-    return this.#kv.compareAndSet(
+    const ttl = this.#ttl(grant);
+    // The record first, so that a pointer never leads to a grant that is still being written: a missing record always means the grant is over. If the claim below is lost, the record stays behind until it expires. Nothing can reach it, because its device code was never handed out.
+    const stored = await this.#kv.compareAndSet(
       this.#deviceKey(grant.device_code),
       null,
       JSON.stringify(grant),
       ttl
     );
+    if (!stored) return false;
+
+    // Decides the race for the code: only one request can replace what all of them read.
+    return this.#kv.compareAndSet(userKey, holder, grant.device_code, ttl);
+  }
+
+  /** Whether the grant behind a user code still needs it. On a service without expiry, a code outlives its grant until someone asks for it again. */
+  async #isLive(deviceCode: string): Promise<boolean> {
+    const grant = await this.findByDeviceCode(deviceCode);
+    return grant !== null && this.#now() < grant.expiresAt;
   }
 
   static #parse(raw: string | null): DeviceGrant | null {
@@ -183,8 +201,8 @@ export class KvDeviceGrantStore implements DeviceGrantStore {
 
   async findByUserCode(userCode: string): Promise<DeviceGrant | null> {
     const deviceCode = await this.#kv.get(this.#userKey(userCode));
-    if (deviceCode === null) return null;
-    const grant = await this.findByDeviceCode(deviceCode);
+    // Reads a second time even when there is no pointer to follow. One round trip against two would tell a guesser which codes exist, and no grant is stored under a user code.
+    const grant = await this.findByDeviceCode(deviceCode ?? userCode);
     // A pointer is only as good as the record it leads to.
     return grant?.user_code === userCode ? grant : null;
   }
