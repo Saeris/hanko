@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import {
   canTransitionGrant,
   canTransitionPoll,
@@ -12,7 +12,7 @@ import {
   type PollContext,
   type PollState
 } from "../machine.js";
-import { Grant, type GrantHooks } from "../grant.js";
+import { Grant } from "../grant.js";
 import type { DeviceGrant } from "../types.js";
 
 const TERMINAL_GRANT_STATES: GrantState[] = [`denied`, `expired`, `consumed`];
@@ -43,6 +43,13 @@ describe(`grant machine`, () => {
     expect(grantTransition(`approved`, { type: `EXPIRE` })).toBe(`expired`);
   });
 
+  it(`spends an approval that cannot be delivered`, () => {
+    // WHY: leaving it approved would let a later poll collect data the host refused.
+    expect(
+      grantTransition(`approved`, { type: `INVALIDATE`, error: undefined })
+    ).toBe(`consumed`);
+  });
+
   it(`refuses every event once settled`, () => {
     // WHY: this is what makes overriding a user's denial impossible rather than
     // merely guarded against. A second APPROVE on a denied grant must be inert.
@@ -66,6 +73,7 @@ describe(`grant machine`, () => {
 const record = (overrides: Partial<DeviceGrant> = {}): DeviceGrant => ({
   device_code: `dev`,
   user_code: `WDJBMJHT`,
+  display_code: `WDJB-MJHT`,
   status: `pending`,
   expiresAt: 1_000_000,
   interval: 5,
@@ -94,41 +102,6 @@ describe(`grant`, () => {
     expect(grant.subject).toBe(`a`);
   });
 
-  it(`fires lifecycle hooks with the state already applied`, () => {
-    // WHY: hooks are the framework integration seam. An observer that persists
-    // the grant must see the state it moved TO, not the one it left, or the
-    // store ends up one transition behind.
-    const onTransition = vi.fn<NonNullable<GrantHooks[`onTransition`]>>();
-    const onApproved = vi.fn<NonNullable<GrantHooks[`onApproved`]>>();
-    const grant = new Grant(record(), { onTransition, onApproved });
-
-    grant.send({ type: `APPROVE`, subject: `did:plc:example` });
-
-    expect(onTransition).toHaveBeenCalledWith(
-      `pending`,
-      `approved`,
-      expect.objectContaining({
-        status: `approved`,
-        subject: `did:plc:example`
-      })
-    );
-    expect(onApproved).toHaveBeenCalledWith(
-      `did:plc:example`,
-      expect.objectContaining({ status: `approved` })
-    );
-  });
-
-  it(`surfaces rejected events without throwing`, () => {
-    // WHY: a device polling twice legitimately produces one of these, so it
-    // cannot be an error — but a burst of them means a confused caller worth
-    // seeing in logs.
-    const onRejected = vi.fn<NonNullable<GrantHooks[`onRejected`]>>();
-    const grant = new Grant(record({ status: `denied` }), { onRejected });
-
-    expect(grant.send({ type: `APPROVE`, subject: `x` })).toBe(false);
-    expect(onRejected).toHaveBeenCalledWith(`denied`, `APPROVE`);
-  });
-
   it(`adds exactly five seconds per slow_down`, () => {
     // WHY: RFC 8628 §3.5 is additive and sticky, NOT exponential — the spec
     // reserves doubling for connection failures. A setter would invite the
@@ -154,12 +127,14 @@ describe(`grant`, () => {
     // field were dropped, a grant would silently reset — losing its raised
     // interval, or worse, its approved subject.
     const grant = new Grant(record());
-    grant.send({ type: `APPROVE`, subject: `did:plc:example` });
+    grant.send({ type: `APPROVE`, subject: `did:plc:example`, data: [1] });
     grant.slowDown(500);
 
     const restored = Grant.from(grant.toJSON());
     expect(restored.state).toBe(`approved`);
     expect(restored.subject).toBe(`did:plc:example`);
+    expect(restored.data).toEqual([1]);
+    expect(restored.displayCode).toBe(`WDJB-MJHT`);
     expect(restored.interval).toBe(10);
   });
 });

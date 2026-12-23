@@ -10,15 +10,21 @@
  * - `@saeris/hanko/stores/*` — persistence adapters
  */
 
-export { HankoServer, createHankoServer } from "./server.js";
+export {
+  HankoServer,
+  InvalidApprovalError,
+  createHankoServer
+} from "./server.js";
 export type {
+  Approval,
   ApproveResult,
   HankoServerOptions,
+  PendingGrant,
   PollResult
 } from "./server.js";
 
 export { Grant } from "./grant.js";
-export type { GrantHooks } from "./grant.js";
+export type { GrantHooks } from "./hooks.js";
 
 // The machines are public: a host app may want to drive transitions itself —
 // persisting state in a Durable Object, or rendering a screen straight from the
@@ -69,7 +75,8 @@ export type {
   DeviceAuthorizationError,
   DeviceAuthorizationResponse,
   DeviceGrant,
-  DeviceGrantStore
+  DeviceGrantStore,
+  GrantStatus
 } from "./types.js";
 
 // App-opening: association files and link parsing. Exported from the root as

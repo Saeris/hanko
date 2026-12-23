@@ -57,12 +57,17 @@ export type GrantStatus = GrantState;
  * A stored authorization attempt.
  *
  * `subject` is whatever the host app uses to identify the approving user (a
- * DID, a user id, a session id). hanko never interprets it — it only carries it
+ * DID, a user id, a session id), and `data` is whatever they approved. hanko never interprets either — it only carries them
  * from the approving device back to the polling device.
+ *
+ * This is a store payload. It holds `device_code`, which redeems the grant, so do not send it to a browser; `lookup` returns the part an approval page may show.
  */
 export interface DeviceGrant {
   device_code: string;
+  /** Normalized: what a typed code is compared against. */
   user_code: string;
+  /** The same code as the device shows it. Kept rather than rebuilt, so a change to the display format cannot make the two screens disagree about a code already in use. */
+  display_code: string;
   status: GrantStatus;
   /** Epoch ms. Compared against an injected clock, never `Date.now()` directly. */
   expiresAt: number;
@@ -72,8 +77,10 @@ export interface DeviceGrant {
   clientId?: string;
   /** Requested scopes, uninterpreted. */
   scope?: string;
-  /** Set when status becomes `approved`. */
+  /** Who approved. Set when status becomes `approved`. */
   subject?: string;
+  /** What they approved, as given to `approve`. Has to survive your store's serialization, which for most means JSON. */
+  data?: unknown;
   /** Epoch ms of the last poll, for `slow_down` enforcement. */
   lastPolledAt?: number;
 }
@@ -82,18 +89,29 @@ export interface DeviceGrant {
  * Persistence boundary.
  *
  * Deliberately tiny so adapters (Redis, Supabase, Better-Auth, Durable Objects)
- * are trivial. All methods may be async. Lookup by BOTH codes is required: the
+ * are short. All methods may be async. Lookup by BOTH codes is required: the
  * device polls by `device_code`, the user approves by `user_code`.
+ *
+ * Both writes are conditional, and the condition has to be checked in the same atomic step as the write. A phone approves while the device polls, so reading, comparing and then writing would let one overwrite the other: an approval erased by a poll, or one approval redeemed twice. In SQL this is a unique index and a `WHERE` clause:
+ *
+ * ```sql
+ * INSERT INTO grants (...) VALUES (...) ON CONFLICT DO NOTHING;
+ * UPDATE grants SET ... WHERE device_code = $1 AND status = $2;
+ * ```
+ *
+ * with the affected row count as the answer. A store that cannot do this, such as Workers KV, cannot back a grant.
  */
 export interface DeviceGrantStore {
-  create(grant: DeviceGrant): Promise<void> | void;
+  /** Add a grant. `false` when either of its codes is already in use, leaving the existing grant as it was. */
+  create(grant: DeviceGrant): Promise<boolean> | boolean;
   findByDeviceCode(
     deviceCode: string
   ): Promise<DeviceGrant | null> | DeviceGrant | null;
   findByUserCode(
     userCode: string
   ): Promise<DeviceGrant | null> | DeviceGrant | null;
-  update(grant: DeviceGrant): Promise<void> | void;
-  /** Drop expired grants. Called opportunistically; may be a no-op with TTL stores. */
+  /** Replace a grant if its stored status is still `expected`. `false` when the status has changed or the grant is gone. */
+  update(grant: DeviceGrant, expected: GrantStatus): Promise<boolean> | boolean;
+  /** Drop expired grants. Called before each `create`, so their codes are free again; may be a no-op with TTL stores. */
   prune?(now: number): Promise<void> | void;
 }

@@ -14,7 +14,8 @@
  */
 
 import { appleAppSiteAssociation, digitalAssetLinks } from "./linking.js";
-import type { HankoServer } from "./server.js";
+import { InvalidApprovalError } from "./server.js";
+import type { Approval, ApproveResult, HankoServer } from "./server.js";
 import { DEVICE_CODE_GRANT_TYPE } from "./types.js";
 
 /** JSON with a status. Kept local so nothing imports a framework helper. */
@@ -33,7 +34,7 @@ const json = (body: unknown, status = 200): Response =>
 /**
  * Parse a JSON body into string parameters, or `null` when it is not an object of scalars.
  *
- * Numbers and booleans are stringified, so `approved: true` reads like its form equivalent. Arrays and objects are refused because stringifying them invents values: `String(["true"])` is `"true"`. A `null` member counts as omitted.
+ * Numbers and booleans are stringified, so `approved: true` reads like its form equivalent. Arrays and objects are refused because stringifying them invents values: `String(["true"])` is `"true"`. A `null` or empty member counts as omitted.
  */
 const parseJsonParams = (
   text: string
@@ -45,7 +46,7 @@ const parseJsonParams = (
 
   const params: Partial<Record<string, string>> = {};
   for (const [key, value] of Object.entries(body)) {
-    if (value === null) continue;
+    if (value === null || value === ``) continue;
     if (typeof value === `object`) return null;
     params[key] = String(value);
   }
@@ -58,7 +59,7 @@ const parseJsonParams = (
  * RFC 8628 specifies form encoding, but hosts routinely post JSON from their
  * own front end, and rejecting that would be pedantry rather than security.
  *
- * Returns `null` for a body that is unreadable, not valid for its content type, or of any other type, so each endpoint answers in its own error shape instead of throwing. An empty non-JSON body is no parameters whatever its type, because a device may send none.
+ * Returns `null` for a body that is unreadable, not valid for its content type, or of any other type, so each endpoint answers in its own error shape instead of throwing. A parameter sent without a value is left out, as RFC 8628 §3.1 requires. An empty non-JSON body is no parameters whatever its type, because a device may send none.
  */
 const readParams = async (
   request: Request
@@ -76,7 +77,9 @@ const readParams = async (
     // `application/x-www-form-urlencoded`, which this parses exactly, while
     // `formData()` drags in multipart handling that is both deprecated on the
     // server and useless here — no field in this protocol is a file.
-    return Object.fromEntries(new URLSearchParams(text));
+    return Object.fromEntries(
+      [...new URLSearchParams(text)].filter(([, value]) => value !== ``)
+    );
   } catch {
     return null;
   }
@@ -98,8 +101,8 @@ export type RateLimiter = (
   userCode: string
 ) => Promise<boolean> | boolean;
 
-export interface HandlerOptions {
-  server: HankoServer;
+export interface HandlerOptions<T = unknown> {
+  server: HankoServer<T>;
   /**
    * Identify the approving user from their session.
    *
@@ -114,6 +117,16 @@ export interface HandlerOptions {
    * Guard the approval endpoint. Strongly recommended — see {@link RateLimiter}.
    */
   rateLimit?: RateLimiter;
+  /**
+   * What this approval carries to the device, as the `data` of `approve`. Called only when the user approves.
+   *
+   * `params` is the submitted form, which the client controls: use it to learn which venue or profile the user picked, and check that `subject` may grant it. The server's `parseApproval` validates the shape, and a value it refuses answers 400 without spending the code.
+   */
+  approvalData?: (context: {
+    request: Request;
+    subject: string;
+    params: Partial<Record<string, string>>;
+  }) => unknown;
 }
 
 /**
@@ -197,18 +210,20 @@ export const createAuthorizationHandler =
  * client distinguishes them by body rather than status.
  */
 export const createTokenHandler =
-  ({
+  <T>({
     server,
     createSession
-  }: Pick<HandlerOptions, `server`> & {
+  }: Pick<HandlerOptions<T>, `server`> & {
     /**
      * Mint whatever credential the device should receive.
      *
-     * hanko carries the `subject` and stops there — issuing sessions is your
+     * hanko carries the approval and stops there — issuing sessions is your
      * auth system's job, and duplicating it would make this library compete
      * with Better-Auth instead of composing with it.
+     *
+     * The grant is already spent when this runs, so an error here costs the user their approval. Keep it to work that is unlikely to fail.
      */
-    createSession: (subject: string) => unknown;
+    createSession: (approval: Approval<T>) => unknown;
   }) =>
   async (request: Request): Promise<Response> => {
     if (request.method !== `POST`) {
@@ -218,7 +233,7 @@ export const createTokenHandler =
     const params = await readParams(request);
     if (params === null) return json({ error: `invalid_request` }, 400);
 
-    // Both checks run before `poll`, which spends an approved grant. An empty value counts as omitted (RFC 6749 §3.2).
+    // Both checks run before `poll`, which spends an approved grant.
     const { grant_type: grantType, device_code: deviceCode } = params;
     if (!grantType) return json({ error: `invalid_request` }, 400);
     if (grantType !== DEVICE_CODE_GRANT_TYPE) {
@@ -226,18 +241,22 @@ export const createTokenHandler =
     }
     if (!deviceCode) return json({ error: `invalid_request` }, 400);
 
-    const result = await server.poll(deviceCode);
+    const result = await server.poll(deviceCode, {
+      clientId: params.client_id ?? null
+    });
 
     switch (result.status) {
       case `approved`: {
-        return json(await createSession(result.subject));
+        const { subject, data, clientId, scope } = result;
+        return json(await createSession({ subject, data, clientId, scope }));
       }
       case `slow_down`: {
         return json({ error: result.error, interval: result.interval }, 400);
       }
       case `pending`:
       case `denied`:
-      case `expired`: {
+      case `expired`:
+      case `invalid`: {
         return json({ error: result.error }, 400);
       }
       // no default
@@ -251,7 +270,7 @@ export const createTokenHandler =
  * signed in, and the identity it resolves is what the device inherits.
  */
 export const createApprovalHandler =
-  ({ server, authenticate, rateLimit }: HandlerOptions) =>
+  <T>({ server, authenticate, rateLimit, approvalData }: HandlerOptions<T>) =>
   async (request: Request): Promise<Response> => {
     const subject = await authenticate(request);
     if (subject === null) return json({ error: `unauthorized` }, 401);
@@ -264,12 +283,10 @@ export const createApprovalHandler =
         return json({ error: `slow_down` }, 429);
       }
 
-      const grant = await server.lookupByUserCode(userCode);
-      // Unknown and expired collapse to one answer: distinguishing them would
-      // let an attacker probe which codes are live.
-      if (!grant || grant.status !== `pending`) {
-        return json({ error: `invalid_code` }, 404);
-      }
+      const grant = await server.lookup(userCode);
+      // Unknown, decided and expired collapse to one answer: distinguishing
+      // them would let an attacker probe which codes are live.
+      if (!grant) return json({ error: `invalid_code` }, 404);
 
       // Returns the code, because RFC 8628 §3.3.1 asks for exactly that:
       //
@@ -280,15 +297,13 @@ export const createApprovalHandler =
       // The mitigation is a VISUAL comparison against a physically separate
       // screen, not a memory test. Withholding it would leave the user
       // approving an unlabelled request, which is strictly worse: they would
-      // have nothing to compare at all.
-      //
-      // `device_code` is never returned. That one IS a bearer credential —
-      // echoing it would let anyone who can resolve a user code redeem the
-      // grant themselves.
+      // have nothing to compare at all. It is the code as the device shows it,
+      // separator included, so there is no difference to puzzle over.
       return json({
-        user_code: grant.user_code,
+        user_code: grant.userCode,
         client_id: grant.clientId,
-        scope: grant.scope
+        scope: grant.scope,
+        expires_in: grant.expiresInSeconds
       });
     }
 
@@ -306,9 +321,18 @@ export const createApprovalHandler =
       // Explicit opt-in to approval. A missing field denies rather than
       // approves: a malformed request must never grant access.
       const approved = params.approved === `true`;
-      const result = approved
-        ? await server.approve(userCode, subject)
-        : await server.deny(userCode);
+      let result: ApproveResult;
+      try {
+        result = approved
+          ? await server.approve(userCode, {
+              subject,
+              data: await approvalData?.({ request, subject, params })
+            })
+          : await server.deny(userCode);
+      } catch (error) {
+        if (!(error instanceof InvalidApprovalError)) throw error;
+        return json({ error: `invalid_request` }, 400);
+      }
 
       // Every refusal is the GET's answer. Passing `result.reason` through would tell a guesser which codes are real.
       return result.ok
@@ -326,9 +350,9 @@ export const createApprovalHandler =
  * — but the individual handlers exist so file-based routing (Astro, Next,
  * SvelteKit) can mount each at its own path.
  */
-export const createHandlers = (
-  options: HandlerOptions & {
-    createSession: (subject: string) => unknown;
+export const createHandlers = <T>(
+  options: HandlerOptions<T> & {
+    createSession: (approval: Approval<T>) => unknown;
   }
 ): {
   authorize: (request: Request) => Promise<Response>;

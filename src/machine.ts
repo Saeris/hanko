@@ -34,14 +34,16 @@ export type GrantState =
 
 /** Events that can move a grant. */
 export type GrantEvent =
-  /** The user authorized on their phone. Carries who they are. */
-  | { type: `APPROVE`; subject: string }
+  /** The user authorized on their phone. Carries who they are and what they approved. */
+  | { type: `APPROVE`; subject: string; data?: unknown }
   /** The user refused. */
   | { type: `DENY` }
   /** The deadline passed. Raised on read, not by a timer — see `server.ts`. */
   | { type: `EXPIRE` }
   /** The device redeemed its approval. Terminal. */
-  | { type: `REDEEM` };
+  | { type: `REDEEM` }
+  /** The device came for its approval and the data in it no longer parses. Terminal. */
+  | { type: `INVALIDATE`; error: unknown };
 
 /**
  * Transitions, as a table.
@@ -66,6 +68,8 @@ const GRANT_TRANSITIONS: {
   // deadline must not stay redeemable indefinitely.
   approved: {
     REDEEM: `consumed`,
+    // Spent like a redemption, though the device gets nothing: an approval that cannot be delivered now must not turn deliverable later.
+    INVALIDATE: `consumed`,
     EXPIRE: `expired`
   }
   // denied, expired, consumed: terminal. No entry, so no event moves them.

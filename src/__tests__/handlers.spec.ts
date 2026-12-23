@@ -1,50 +1,37 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { createAuthorizationHandler, createHandlers } from "../handlers.js";
+import type { HandlerOptions } from "../handlers.js";
 import { HankoServer } from "../server.js";
+import type { Approval } from "../server.js";
 import { DEVICE_CODE_GRANT_TYPE } from "../types.js";
 import { KvDeviceGrantStore } from "../stores/kv.js";
-import type { KeyValueAdapter } from "../stores/kv.js";
-
-/** In-memory KV standing in for Upstash / Workers KV / Deno KV. */
-const fakeKv = (): KeyValueAdapter & { store: Map<string, string> } => {
-  const store = new Map<string, string>();
-  return {
-    store,
-    get: async (key) => store.get(key) ?? null,
-    set: async (key, value) => {
-      store.set(key, value);
-      await Promise.resolve();
-    },
-    delete: async (key) => {
-      store.delete(key);
-      await Promise.resolve();
-    }
-  };
-};
+import { fakeKv } from "./support.js";
 
 const setup = ({
   subject = `did:plc:example`,
-  rateLimit,
-  now
+  now,
+  parseApproval,
+  ...options
 }: {
   subject?: string | null;
-  rateLimit?: () => boolean;
   now?: () => number;
-} = {}) => {
+  parseApproval?: (value: unknown) => unknown;
+} & Partial<Omit<HandlerOptions, `server` | `authenticate`>> = {}) => {
   const kv = fakeKv();
   const server = new HankoServer({
     store: new KvDeviceGrantStore({ kv }),
     verificationUri: `https://example.com/link`,
-    now
+    now,
+    parseApproval
   });
-  const createSession = vi.fn<(subject: string) => unknown>((s) => ({
-    access_token: `tok-${s}`
+  const createSession = vi.fn<(approval: Approval) => unknown>((approval) => ({
+    access_token: `tok-${approval.subject}`
   }));
   const handlers = createHandlers({
     server,
     authenticate: () => subject,
     createSession,
-    rateLimit
+    ...options
   });
   return { handlers, kv, createSession };
 };
@@ -57,10 +44,14 @@ const post = (url: string, body: Record<string, string>): Request =>
   });
 
 /** A well-formed device poll: what a compliant client sends. */
-const poll = (deviceCode: string): Request =>
+const poll = (
+  deviceCode: string,
+  extra: Record<string, string> = {}
+): Request =>
   post(`https://api.test/device/token`, {
     grant_type: DEVICE_CODE_GRANT_TYPE,
-    device_code: deviceCode
+    device_code: deviceCode,
+    ...extra
   });
 
 /** A POST whose body and content type are sent exactly as given. */
@@ -72,16 +63,30 @@ const raw = (url: string, contentType: string, body: string): Request =>
   });
 
 const startFlow = async (
-  handlers: ReturnType<typeof createHandlers>
+  handlers: ReturnType<typeof createHandlers>,
+  params: Record<string, string> = {}
 ): Promise<{ device_code: string; user_code: string }> => {
   const response = await handlers.authorize(
-    post(`https://api.test/device/authorize`, {})
+    post(`https://api.test/device/authorize`, params)
   );
   return (await response.json()) as {
     device_code: string;
     user_code: string;
   };
 };
+
+/** Decide a code the way the approval page does. */
+const decide = async (
+  handlers: ReturnType<typeof createHandlers>,
+  userCode: string,
+  fields?: Record<string, string>
+): Promise<Response> =>
+  handlers.approval(
+    post(`https://api.test/link`, {
+      user_code: userCode,
+      ...(fields ?? { approved: `true` })
+    })
+  );
 
 /** Everything a caller can observe about a response. */
 const observed = async (
@@ -111,7 +116,8 @@ describe(`edge handlers`, () => {
       user_code: string;
     };
 
-    const pending = await handlers.token(poll(grant.device_code));
+    const client = { client_id: `taproom-tv` };
+    const pending = await handlers.token(poll(grant.device_code, client));
     expect(pending.status).toBe(400);
     await expect(pending.json()).resolves.toEqual({
       error: `authorization_pending`
@@ -125,11 +131,16 @@ describe(`edge handlers`, () => {
     );
     expect(approved.status).toBe(200);
 
-    const redeemed = await handlers.token(poll(grant.device_code));
+    const redeemed = await handlers.token(poll(grant.device_code, client));
     await expect(redeemed.json()).resolves.toEqual({
       access_token: `tok-did:plc:example`
     });
-    expect(createSession).toHaveBeenCalledWith(`did:plc:example`);
+    expect(createSession).toHaveBeenCalledWith({
+      subject: `did:plc:example`,
+      data: undefined,
+      clientId: `taproom-tv`,
+      scope: undefined
+    });
   });
 
   it(`returns RFC status codes, not 200s`, async () => {
@@ -165,9 +176,12 @@ describe(`edge handlers`, () => {
     );
     const body = (await lookup.json()) as Record<string, unknown>;
 
-    expect(body.user_code).toBe(grant.user_code.replace(`-`, ``));
-    expect(body.client_id).toBe(`demo-tv`);
-    expect(body).not.toHaveProperty(`device_code`);
+    // As the device shows it, dash included: this is one half of a comparison by eye.
+    expect(body).toEqual({
+      user_code: grant.user_code,
+      client_id: `demo-tv`,
+      expires_in: expect.any(Number)
+    });
   });
 
   it(`refuses approval from an unauthenticated caller`, async () => {
@@ -329,16 +343,9 @@ describe(`edge handlers`, () => {
     const approved = await startFlow(handlers);
     const denied = await startFlow(handlers);
     const consumed = await startFlow(handlers);
-    const decide = async (userCode: string, decision: string) =>
-      handlers.approval(
-        post(`https://api.test/link`, {
-          user_code: userCode,
-          approved: decision
-        })
-      );
-    await decide(approved.user_code, `true`);
-    await decide(denied.user_code, `false`);
-    await decide(consumed.user_code, `true`);
+    await decide(handlers, approved.user_code);
+    await decide(handlers, denied.user_code, { approved: `false` });
+    await decide(handlers, consumed.user_code);
     await handlers.token(poll(consumed.device_code));
 
     // What the GET says about a code it will not resolve.
@@ -354,9 +361,9 @@ describe(`edge handlers`, () => {
     );
     for (const code of codes) {
       for (const decision of [`true`, `false`]) {
-        await expect(observed(await decide(code, decision))).resolves.toEqual(
-          hidden
-        );
+        await expect(
+          observed(await decide(handlers, code, { approved: decision }))
+        ).resolves.toEqual(hidden);
       }
     }
   });
@@ -438,65 +445,98 @@ describe(`edge handlers`, () => {
   });
 });
 
-describe(`kvDeviceGrantStore`, () => {
-  it(`points the user code at the record rather than copying it`, async () => {
-    // WHY: the record changes on every poll. Two copies would diverge, and the
-    // approval page would show an interval the device had already outgrown.
-    const kv = fakeKv();
-    const store = new KvDeviceGrantStore({ kv });
-    const server = new HankoServer({
-      store,
-      verificationUri: `https://e.test/l`
+describe(`client_id`, () => {
+  it(`refuses a poll from any client but the one the device named, and keeps the approval`, async () => {
+    // WHY: RFC 8628 §3.4 requires `client_id` from a client that does not authenticate. Without the check, a device code leaked to another client is as good as its own.
+    const { handlers, createSession } = setup();
+    const grant = await startFlow(handlers, { client_id: `taproom-tv` });
+    await decide(handlers, grant.user_code);
+
+    const attempts: [Record<string, string>, string][] = [
+      [{ client_id: `other` }, `invalid_grant`],
+      [{}, `invalid_request`],
+      // A parameter sent without a value counts as omitted.
+      [{ client_id: `` }, `invalid_request`]
+    ];
+    for (const [extra, error] of attempts) {
+      const response = await handlers.token(poll(grant.device_code, extra));
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ error });
+    }
+    expect(createSession).not.toHaveBeenCalled();
+
+    const own = await handlers.token(
+      poll(grant.device_code, { client_id: `taproom-tv` })
+    );
+    expect(own.status).toBe(200);
+  });
+
+  it(`treats an empty client_id as none when the grant is made`, async () => {
+    // WHY: storing the empty string would bind the grant to a client that no poll can name, so the device could never collect.
+    const { handlers } = setup();
+    const grant = await startFlow(handlers, { client_id: `` });
+    await decide(handlers, grant.user_code);
+
+    expect((await handlers.token(poll(grant.device_code))).status).toBe(200);
+  });
+});
+
+const parseApproval = (value: unknown): string => {
+  if (typeof value !== `string`) throw new TypeError(`venue is required`);
+  return value;
+};
+
+describe(`approval data`, () => {
+  it(`takes what was approved from the host and delivers it with the session`, async () => {
+    // WHY: the handler cannot know which form fields mean anything, and the host cannot reread a body the handler has consumed.
+    const { handlers, createSession } = setup({
+      parseApproval,
+      approvalData: ({ subject, params }) => `${subject}/${params.venue}`
     });
+    const grant = await startFlow(handlers);
+    await decide(handlers, grant.user_code, {
+      approved: `true`,
+      venue: `taproom`
+    });
+    await handlers.token(poll(grant.device_code));
 
-    const grant = await server.requestAuthorization();
-    await server.poll(grant.device_code);
-
-    const byUser = await store.findByUserCode(grant.user_code.replace(`-`, ``));
-    const byDevice = await store.findByDeviceCode(grant.device_code);
-    expect(byUser).toEqual(byDevice);
+    expect(createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ data: `did:plc:example/taproom` })
+    );
   });
 
-  it(`survives a corrupt stored value`, async () => {
-    // WHY: a shared store may hold a record written by an older deploy. An
-    // edge function must answer `expired_token`, not throw a 500.
-    const kv = fakeKv();
-    const store = new KvDeviceGrantStore({ kv });
-    kv.store.set(`hanko:device:broken`, `{not json`);
-    kv.store.set(`hanko:device:partial`, `{"device_code":"x"}`);
+  it(`answers invalid data as the client's mistake and leaves the code usable`, async () => {
+    // WHY: the data usually comes from a form. A 500 would tell the user the service is broken, and a spent code would make them start over at the screen.
+    const { handlers } = setup({
+      parseApproval,
+      approvalData: ({ params }) => params.venue
+    });
+    const grant = await startFlow(handlers);
 
-    await expect(store.findByDeviceCode(`broken`)).resolves.toBeNull();
-    await expect(store.findByDeviceCode(`partial`)).resolves.toBeNull();
+    const refused = await decide(handlers, grant.user_code);
+    expect(refused.status).toBe(400);
+    await expect(refused.json()).resolves.toEqual({ error: `invalid_request` });
+
+    const accepted = await decide(handlers, grant.user_code, {
+      approved: `true`,
+      venue: `taproom`
+    });
+    expect(accepted.status).toBe(200);
   });
 
-  it(`keeps keys alive past the deadline so expiry can be reported`, async () => {
-    // WHY: without the grace window a grant vanishes exactly when it expires,
-    // and the device's next poll gets "unknown code" — indistinguishable from a
-    // typo, so the client retries instead of stopping.
-    const kv = fakeKv();
-    const ttls: number[] = [];
-    const recording: KeyValueAdapter = {
-      ...kv,
-      set: async (key, value, ttl) => {
-        ttls.push(ttl);
-        await kv.set(key, value, ttl);
+  it(`does not ask for data to refuse a request`, async () => {
+    // WHY: a user saying no has filled nothing in, and must always be able to.
+    const { handlers } = setup({
+      parseApproval,
+      approvalData: () => {
+        throw new Error(`not needed`);
       }
-    };
-    const store = new KvDeviceGrantStore({
-      kv: recording,
-      graceSeconds: 60,
-      now: () => 0
     });
-
-    await store.create({
-      device_code: `d`,
-      user_code: `U`,
-      status: `pending`,
-      expiresAt: 900_000,
-      interval: 5
+    const grant = await startFlow(handlers);
+    const denied = await decide(handlers, grant.user_code, {
+      approved: `false`
     });
-
-    expect(ttls[0]).toBe(960);
+    expect(denied.status).toBe(200);
   });
 });
 

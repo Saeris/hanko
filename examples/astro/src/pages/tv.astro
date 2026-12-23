@@ -202,7 +202,8 @@ const typedUrl = grant?.verification_uri.replace(/^https?:\/\//u, ``) ?? ``;
           headers: { "content-type": `application/x-www-form-urlencoded` },
           body: new URLSearchParams({
             grant_type: `urn:ietf:params:oauth:grant-type:device_code`,
-            device_code: deviceCode
+            device_code: deviceCode,
+            client_id: `demo-tv`
           })
         });
         body = await res.json();

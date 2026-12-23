@@ -159,8 +159,9 @@ export const resumeOrCreateGrant = async ({
   if (existing !== undefined) {
     // Trust the store, not the cookie: the grant may have been approved,
     // denied, or aged out since this browser last loaded the page.
-    const live = await hanko.lookupByUserCode(existing.user_code);
-    if (live?.status === `pending`) return existing;
+    const live = await hanko.lookup(existing.user_code);
+    // The time left, not the time it started with: the screen counts from here.
+    if (live) return { ...existing, expires_in: live.expiresInSeconds };
   }
 
   const grant = await hanko.requestAuthorization({ clientId, verificationUri });
