@@ -32,26 +32,72 @@ const json = (body: unknown, status = 200): Response =>
     }
   });
 
+type Params = Partial<Record<string, string>>;
+
+/** The most a request body may hold. Room for a form with a few choices in it; nothing in the protocol comes near. */
+const MAX_BODY_BYTES = 65_536;
+
+/** Client ids can be URLs, and this is as long as those are expected to work. */
+const MAX_CLIENT_ID_LENGTH = 2048;
+
+const MAX_SCOPE_LENGTH = 4096;
+
+/** Read a body as text, or `null` once it turns out to be larger than allowed. The rest is not read. */
+const readText = async (request: Request): Promise<string | null> => {
+  // Only a claim, so it can refuse a request but not vouch for one.
+  if (Number(request.headers.get(`content-length`)) > MAX_BODY_BYTES) {
+    return null;
+  }
+  if (!request.body) return ``;
+
+  const decoder = new TextDecoder();
+  let text = ``;
+  let size = 0;
+  // Leaving the loop early cancels the stream.
+  for await (const chunk of request.body) {
+    size += chunk.byteLength;
+    if (size > MAX_BODY_BYTES) return null;
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
+};
+
+/**
+ * Collect parameters, or `null` when one is given twice.
+ *
+ * RFC 6749 §3.1 and §3.2 forbid repeats, because two readers of one request can disagree about which counts. One sent without a value is left out, as RFC 8628 §3.1 requires, but still counts as given.
+ */
+const singleParams = (entries: URLSearchParams): Params | null => {
+  const names = [...entries.keys()];
+  if (new Set(names).size !== names.length) return null;
+  return Object.fromEntries([...entries].filter(([, value]) => value !== ``));
+};
+
+/** How many members a JSON object of scalars was written with. `JSON.parse` keeps only the last of any that repeat. */
+const countMembers = (text: string): number =>
+  [...text.matchAll(/"(?:[^"\\]|\\.)*"\s*(?<colon>:?)/gu)].filter(
+    (match) => match.groups?.colon === `:`
+  ).length;
+
 /**
  * Parse a JSON body into string parameters, or `null` when it is not an object of scalars.
  *
- * Numbers and booleans are stringified, so `approved: true` reads like its form equivalent. Arrays and objects are refused because stringifying them invents values: `String(["true"])` is `"true"`. A `null` or empty member counts as omitted.
+ * Numbers and booleans are stringified, so `approved: true` reads like its form equivalent. Arrays and objects are refused because stringifying them invents values: `String(["true"])` is `"true"`. So is a member given twice, like a repeated form parameter. A `null` or empty member counts as omitted.
  */
-const parseJsonParams = (
-  text: string
-): Partial<Record<string, string>> | null => {
+const parseJsonParams = (text: string): Params | null => {
   const body: unknown = JSON.parse(text);
   if (typeof body !== `object` || body === null || Array.isArray(body)) {
     return null;
   }
 
-  const params: Partial<Record<string, string>> = {};
+  const params: Params = {};
   for (const [key, value] of Object.entries(body)) {
     if (value === null || value === ``) continue;
     if (typeof value === `object`) return null;
     params[key] = String(value);
   }
-  return params;
+  // Last, because counting relies on there being nothing nested.
+  return countMembers(text) === Object.keys(body).length ? params : null;
 };
 
 /**
@@ -60,16 +106,15 @@ const parseJsonParams = (
  * RFC 8628 specifies form encoding, but hosts routinely post JSON from their
  * own front end, and rejecting that would be pedantry rather than security.
  *
- * Returns `null` for a body that is unreadable, not valid for its content type, or of any other type, so each endpoint answers in its own error shape instead of throwing. A parameter sent without a value is left out, as RFC 8628 §3.1 requires. An empty non-JSON body is no parameters whatever its type, because a device may send none.
+ * Returns `null` for a body that is unreadable, too large, not valid for its content type, or of any other type, or that repeats a parameter, so each endpoint answers in its own error shape instead of throwing. An empty non-JSON body is no parameters whatever its type, because a device may send none.
  */
-const readParams = async (
-  request: Request
-): Promise<Partial<Record<string, string>> | null> => {
+const readParams = async (request: Request): Promise<Params | null> => {
   const [mediaType] = (request.headers.get(`content-type`) ?? ``).split(`;`);
   const type = mediaType.trim().toLowerCase();
 
   try {
-    const text = await request.text();
+    const text = await readText(request);
+    if (text === null) return null;
     if (type === `application/json`) return parseJsonParams(text);
     if (text === ``) return {};
     if (type !== `application/x-www-form-urlencoded`) return null;
@@ -78,9 +123,7 @@ const readParams = async (
     // `application/x-www-form-urlencoded`, which this parses exactly, while
     // `formData()` drags in multipart handling that is both deprecated on the
     // server and useless here — no field in this protocol is a file.
-    return Object.fromEntries(
-      [...new URLSearchParams(text)].filter(([, value]) => value !== ``)
-    );
+    return singleParams(new URLSearchParams(text));
   } catch {
     return null;
   }
@@ -110,7 +153,9 @@ export interface HandlerOptions<T = unknown> {
    * `subject` the device is signed in as. Read it from YOUR session — never
    * from the request body, which the client controls.
    *
-   * Return `null` when unauthenticated, and the approval endpoint answers 401.
+   * Return `null` when unauthenticated, and the approval endpoint answers 401. Anything else that is not a non-empty string gets the same answer.
+   *
+   * An error thrown here, or by any other function you pass in, is not caught: it rejects the handler, and your framework answers for it. Nothing has been decided at that point.
    */
   authenticate: (request: Request) => Promise<string | null> | string | null;
   /**
@@ -135,19 +180,20 @@ export interface HandlerOptions<T = unknown> {
   approvalData?: (context: {
     request: Request;
     subject: string;
-    params: Partial<Record<string, string>>;
+    /** One value each: a request that repeats a parameter is refused. For a list, send one field and split it. */
+    params: Params;
   }) => unknown;
 }
 
 /**
  * Public origin of a request that came through a proxy or tunnel you run.
  *
- * Behind one, `request.url` carries the internal address. The proxy puts the one the client used in `x-forwarded-host` and `x-forwarded-proto`, and this reads them, falling back to `request.url` when they are missing or unusable.
+ * Behind one, `request.url` carries the internal address. The proxy puts the one the client used in `x-forwarded-host` and `x-forwarded-proto`, and this reads them, falling back to `request.url` when they are missing or unusable. That goes for each: a proxy that names only the host is taken to speak the scheme the request arrived with, so one that adds TLS has to send `x-forwarded-proto`.
  *
  * Only use it when every request passes through a proxy that OVERWRITES those headers. Anyone can send them, so without such a proxy the caller picks the origin. Never use the result for an authorization decision.
  */
 export const forwardedOrigin = (request: Request): string => {
-  const fallback = new URL(request.url).origin;
+  const { origin: fallback, protocol } = new URL(request.url);
 
   // A comma-separated list when several proxies chained; the first is the
   // original client-facing host. Each hop appends, so taking the last would
@@ -156,7 +202,7 @@ export const forwardedOrigin = (request: Request): string => {
     request.headers.get(header)?.split(`,`)[0].trim() ?? ``;
 
   const host = first(`x-forwarded-host`);
-  const proto = first(`x-forwarded-proto`) || `https`;
+  const proto = first(`x-forwarded-proto`) || protocol.replace(`:`, ``);
   if (host === `` || !/^https?$/iu.test(proto)) return fallback;
 
   try {
@@ -170,27 +216,41 @@ export const forwardedOrigin = (request: Request): string => {
 /**
  * The device-authorization endpoint. `POST /device/authorize`.
  *
- * Unauthenticated: the whole point is that the device has no credentials yet. That also means anyone can fill your store with grants, so limit it per address in front of this handler.
+ * Unauthenticated: the whole point is that the device has no credentials yet. That also means anyone can fill your store with grants, so limit it per address in front of this handler. A `client_id` over 2048 characters or a `scope` over 4096 is refused.
+ *
+ * @throws {TypeError} when neither this nor the server has a `verificationUri`.
  */
-export const createAuthorizationHandler =
-  ({
-    server,
-    verificationUri
-  }: Pick<HandlerOptions, `server`> & {
-    /**
-     * The approval page's URL, when it is only known per request. Defaults to the server's configured `verificationUri`, which no request can change.
-     *
-     * For a dev stack or a deployment behind a proxy you control: `(request) => \`\${forwardedOrigin(request)}/link\``. Read {@link forwardedOrigin} first.
-     */
-    verificationUri?: (request: Request) => string;
-  }) =>
-  async (request: Request): Promise<Response> => {
+export const createAuthorizationHandler = ({
+  server,
+  verificationUri
+}: Pick<HandlerOptions, `server`> & {
+  /**
+   * The approval page's URL, when it is only known per request. Defaults to the server's configured `verificationUri`, which no request can change.
+   *
+   * For a dev stack or a deployment behind a proxy you control: `(request) => \`\${forwardedOrigin(request)}/link\``. Read {@link forwardedOrigin} first.
+   */
+  verificationUri?: (request: Request) => string;
+}): ((request: Request) => Promise<Response>) => {
+  // Checked when the handler is made, so a missing link fails at startup and not on every device.
+  if (!verificationUri && server.verificationUri === undefined) {
+    throw new TypeError(
+      `verificationUri is required: configure it on the server, or pass it here`
+    );
+  }
+
+  return async (request) => {
     if (request.method !== `POST`) {
       return json({ error: `method_not_allowed` }, 405);
     }
 
     const params = await readParams(request);
-    if (params === null) return json({ error: `invalid_request` }, 400);
+    if (
+      params === null ||
+      (params.client_id ?? ``).length > MAX_CLIENT_ID_LENGTH ||
+      (params.scope ?? ``).length > MAX_SCOPE_LENGTH
+    ) {
+      return json({ error: `invalid_request` }, 400);
+    }
 
     const grant = await server.requestAuthorization({
       clientId: params.client_id,
@@ -200,6 +260,7 @@ export const createAuthorizationHandler =
     });
     return json(grant);
   };
+};
 
 /**
  * The token endpoint. `POST /device/token`.
@@ -220,7 +281,7 @@ export const createTokenHandler =
      * auth system's job, and duplicating it would make this library compete
      * with Better-Auth instead of composing with it.
      *
-     * The grant is already spent when this runs, so an error here costs the user their approval. Keep it to work that is unlikely to fail.
+     * **The grant is already spent when this runs.** An error here is not caught, so the device gets your framework's error page, and its next poll gets `expired_token`: the user has to start again. Keep it to work that is unlikely to fail, and retry inside it.
      */
     createSession: (approval: Approval<T>) => unknown;
   }) =>
@@ -268,7 +329,7 @@ export const createTokenHandler =
  * Both require an authenticated user: this runs on the phone that is already
  * signed in, and the identity it resolves is what the device inherits.
  *
- * If `authenticate` reads a cookie, check the request's `Origin` before calling this. Otherwise another site can have the browser of a signed-in user approve a code for it.
+ * If `authenticate` reads a cookie, check the request's `Origin` before calling this. Otherwise another site can have the browser of a signed-in user approve a code for it. Forbid framing the page that posts here too, or a site can put it under something the user means to click.
  */
 export const createApprovalHandler = <T>({
   server,
@@ -286,11 +347,17 @@ export const createApprovalHandler = <T>({
 
   return async (request) => {
     const subject = await authenticate(request);
-    if (subject === null) return json({ error: `unauthorized` }, 401);
+    // Not only `null`: an untyped session lookup answers `undefined` or an empty string just as easily, and neither is somebody.
+    if (typeof subject !== `string` || subject === ``) {
+      return json({ error: `unauthorized` }, 401);
+    }
 
     if (request.method === `GET`) {
-      const userCode = new URL(request.url).searchParams.get(`user_code`);
-      if (userCode === null) return json({ error: `invalid_request` }, 400);
+      const params = singleParams(new URL(request.url).searchParams);
+      const userCode = params?.user_code;
+      if (userCode === undefined) {
+        return json({ error: `invalid_request` }, 400);
+      }
 
       if (rateLimit && !(await rateLimit({ request, subject }))) {
         return json({ error: `slow_down` }, 429);

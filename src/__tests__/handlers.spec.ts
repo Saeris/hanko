@@ -203,6 +203,31 @@ describe(`edge handlers`, () => {
     expect(response.status).toBe(401);
   });
 
+  it(`refuses an approver whose session names nobody`, async () => {
+    // WHY: "not signed in" comes back as undefined from an optional chain, or as "" from a blank column. Only `null` used to count, so the rest approved, and signed the device in as an account called "".
+    const server = new HankoServer({
+      store: new KvDeviceGrantStore({ kv: fakeKv() }),
+      verificationUri: `https://example.com/link`
+    });
+    const rateLimit = vi.fn<RateLimiter>(() => true);
+    for (const subject of [undefined, ``, 0, false, 7, {}]) {
+      const { user_code: userCode } = await server.requestAuthorization();
+      const approval = createApprovalHandler({
+        server,
+        // @ts-expect-error -- what a JavaScript caller can return
+        authenticate: () => subject,
+        rateLimit
+      });
+      const response = await approval(
+        post(`https://api.test/link`, { user_code: userCode, approved: `true` })
+      );
+
+      expect(response.status).toBe(401);
+      await expect(server.lookup(userCode)).resolves.not.toBeNull();
+    }
+    expect(rateLimit).not.toHaveBeenCalled();
+  });
+
   it(`denies when the approval flag is absent`, async () => {
     // WHY: fail closed. A malformed or truncated body must never be read as
     // consent.
@@ -394,6 +419,139 @@ describe(`edge handlers`, () => {
       }
     }
   );
+
+  const repeated: [string, string, string][] = [
+    [
+      `a repeated form parameter`,
+      `application/x-www-form-urlencoded`,
+      `x=1&x=2`
+    ],
+    [
+      `one repeated with no value`,
+      `application/x-www-form-urlencoded`,
+      `x=1&x=`
+    ],
+    [`a repeated JSON member`, `application/json`, `{"x":"\\"x\\":","x":2}`]
+  ];
+
+  it.each(repeated)(
+    `refuses %s on every endpoint`,
+    async (_label, contentType, body) => {
+      // WHY: RFC 6749 §3.1 and §3.2 forbid it, because two readers can disagree about which one counts. A filter that saw `approved=false` would have passed on what this read as an approval.
+      const { handlers } = setup();
+      for (const [handler, url] of [
+        [handlers.authorize, `https://api.test/device/authorize`],
+        [handlers.token, `https://api.test/device/token`],
+        [handlers.approval, `https://api.test/link`]
+      ] as const) {
+        const response = await handler(raw(url, contentType, body));
+        expect(response.status).toBe(400);
+        await expect(response.json()).resolves.toEqual({
+          error: `invalid_request`
+        });
+      }
+    }
+  );
+
+  it(`does not approve a request that says both yes and no`, async () => {
+    // WHY: the last one used to win, so this was an approval.
+    const { handlers } = setup();
+    const grant = await startFlow(handlers);
+    const code = encodeURIComponent(grant.user_code);
+
+    await handlers.approval(
+      raw(
+        `https://api.test/link`,
+        `application/x-www-form-urlencoded`,
+        `user_code=${code}&approved=false&approved=true`
+      )
+    );
+    const looked = await handlers.approval(
+      new Request(`https://api.test/link?user_code=${code}&user_code=X`)
+    );
+
+    expect(looked.status).toBe(400);
+    const polled = await handlers.token(poll(grant.device_code));
+    await expect(polled.json()).resolves.toEqual({
+      error: `authorization_pending`
+    });
+  });
+
+  it(`accepts JSON whose values merely look like members`, async () => {
+    // WHY: the check for repeats reads the raw text. Tripping over a quoted colon would refuse honest requests.
+    const { handlers } = setup();
+    const response = await handlers.authorize(
+      raw(
+        `https://api.test/device/authorize`,
+        `application/json`,
+        JSON.stringify({ client_id: `"scope":"x"`, scope: `\\":` })
+      )
+    );
+    expect(response.status).toBe(200);
+  });
+
+  it(`stores nothing for an oversized request to the open endpoint`, async () => {
+    // WHY: anyone can call this, and whatever they send is kept for ten minutes and shown to approvers. Without a cap, one client fills the store.
+    const { handlers, kv } = setup();
+    const oversized: Record<string, string>[] = [
+      { client_id: `c`.repeat(2049) },
+      { scope: `s`.repeat(4097) }
+    ];
+    for (const params of oversized) {
+      const response = await handlers.authorize(
+        post(`https://api.test/device/authorize`, params)
+      );
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({
+        error: `invalid_request`
+      });
+    }
+    expect(kv.store.size).toBe(0);
+
+    const largest = await handlers.authorize(
+      post(`https://api.test/device/authorize`, {
+        client_id: `c`.repeat(2048),
+        scope: `s`.repeat(4096)
+      })
+    );
+    expect(largest.status).toBe(200);
+  });
+
+  it(`stops reading a body that is too large, declared or not`, async () => {
+    // WHY: the size a client declares is only a claim. Reading to the end to find out holds all of it in memory, on endpoints that need no sign-in.
+    const { handlers } = setup();
+    let sent = 0;
+    const endless = (): Request =>
+      new Request(`https://api.test/device/authorize`, {
+        method: `POST`,
+        headers: { "content-type": `application/x-www-form-urlencoded` },
+        body: new ReadableStream({
+          pull: (controller) => {
+            sent += 1;
+            if (sent > 1000) controller.close();
+            else controller.enqueue(new Uint8Array(1024).fill(97));
+          }
+        }),
+        duplex: `half`
+      });
+    const declared = new Request(`https://api.test/device/authorize`, {
+      method: `POST`,
+      headers: {
+        "content-type": `application/x-www-form-urlencoded`,
+        "content-length": `999999999`
+      },
+      body: `a=b`
+    });
+
+    for (const request of [endless(), declared]) {
+      const response = await handlers.authorize(request);
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({
+        error: `invalid_request`
+      });
+    }
+    expect(sent).toBeLessThan(100);
+  });
 
   it(`never reads a wrongly typed approval as consent`, async () => {
     // WHY: `String(["true"])` is `"true"`. Coercing structured values would
@@ -658,6 +816,14 @@ describe(`verification link`, () => {
     );
   });
 
+  it(`refuses to start when nothing says where the link goes`, () => {
+    // WHY: it used to start, and then fail every device that asked for a code.
+    const { server } = setupServer({ verificationUri: undefined });
+    expect(() => createAuthorizationHandler({ server })).toThrow(
+      /verificationUri/u
+    );
+  });
+
   it(`follows the request when the host opts in`, async () => {
     // WHY: behind a tunnel or a dev proxy the public address changes with every run. A QR built from a configured one points somewhere the phone cannot reach, and still looks perfectly valid.
     const { server } = setupServer({ verificationUri: undefined });
@@ -690,7 +856,8 @@ describe(`verification link`, () => {
         },
         `https://public.example`
       ],
-      [{ "x-forwarded-host": `tunnel.example` }, `https://tunnel.example`],
+      // No scheme from the proxy: the request's own. Guessing https sends phones on a plain-HTTP LAN to a port nothing answers on.
+      [{ "x-forwarded-host": `tunnel.example` }, `http://tunnel.example`],
       [
         {
           "x-forwarded-host": `board.local:8080`,
@@ -700,7 +867,7 @@ describe(`verification link`, () => {
       ],
       [
         { "x-forwarded-host": `user@evil.example/path?x=` },
-        `https://evil.example`
+        `http://evil.example`
       ],
       // Nothing usable: the address the request came in on.
       [{}, `http://internal.lan:4321`],
