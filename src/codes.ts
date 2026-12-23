@@ -32,22 +32,24 @@ export const NUMERIC_ALPHABET = `0123456789`;
 const DEVICE_CODE_BYTES = 32;
 
 /**
- * Rejection-sampled index into `alphabet`.
+ * Rejection-sampled index below `size`, which can be at most 256.
  *
- * A naive `byte % alphabet.length` is biased whenever 256 is not a multiple of
+ * A naive `byte % size` is biased whenever 256 is not a multiple of
  * the alphabet size (it is not, for 20): low indices would come up more often.
  * We discard bytes above the largest clean multiple instead. This matters — a
  * skewed distribution shrinks the effective keyspace an attacker must search.
  */
-const unbiasedIndex = (alphabet: string): number => {
-  const limit = Math.floor(256 / alphabet.length) * alphabet.length;
+export const randomIndex = (size: number): number => {
+  const limit = Math.floor(256 / size) * size;
+  // One byte cannot reach further, and no byte would ever be accepted.
+  if (limit === 0) throw new RangeError(`cannot draw from ${size} choices`);
   const buf = new Uint8Array(1);
   let byte: number;
   do {
     crypto.getRandomValues(buf);
     byte = buf[0]!;
   } while (byte >= limit);
-  return byte % alphabet.length;
+  return byte % size;
 };
 
 export interface UserCodeOptions {
@@ -82,7 +84,9 @@ export const generateUserCode = ({
   }
 
   let code = ``;
-  for (let i = 0; i < length; i++) code += alphabet[unbiasedIndex(alphabet)];
+  for (let i = 0; i < length; i++) {
+    code += alphabet[randomIndex(alphabet.length)];
+  }
 
   if (!separator || groupSize < 1) return code;
 

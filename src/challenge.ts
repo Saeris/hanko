@@ -17,7 +17,7 @@
  * Nor do they prove the user can see the requesting screen. A challenge only checks what the user knows about the code, and a phisher who starts a flow on their own device can relay the code along with the link. RFC 10027 §4.1.1 notes that nothing proves to the user the code is being shown where the service intended, and §6.1.13 says user education is insufficient on its own and SHOULD be used with other controls. Treat these checks the same way: pair them with controls the server enforces, such as short expiry and rate limiting.
  */
 
-import { normalizeUserCode } from "./codes.js";
+import { normalizeUserCode, randomIndex } from "./codes.js";
 
 /** Outcome of a challenge attempt. */
 export interface ChallengeResult {
@@ -77,7 +77,7 @@ export const codeEntryChallenge = (): ChallengeStrategy<
 /** What a triplet challenge hands the UI. */
 export interface TripletPrompt {
   kind: `triplet`;
-  /** The real code plus decoys, already shuffled. Render as-is. */
+  /** The real code plus decoys, already shuffled, all separated the way the device shows its own. Render as-is. */
   choices: string[];
 }
 
@@ -91,10 +91,18 @@ export interface TripletPrompt {
 const defaultShuffle = <T>(items: T[]): T[] => {
   const copy = [...items];
   for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = randomIndex(i + 1);
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;
+};
+
+/** Write `code` with the separators of `displayed`, so it cannot be told apart by its dash. Left alone when the lengths differ. */
+const formattedLike = (displayed: string, code: string): string => {
+  const characters = normalizeUserCode(code);
+  if (characters.length !== normalizeUserCode(displayed).length) return code;
+  let next = 0;
+  return displayed.replaceAll(/[a-zA-Z0-9]/gu, () => characters[next++]);
 };
 
 /**
@@ -116,7 +124,7 @@ export const tripletChallenge = ({
 } & { generate: () => string }): ChallengeStrategy<TripletPrompt, string> => ({
   kind: `triplet`,
   present: (userCode) => {
-    const choices = new Set<string>([normalizeUserCode(userCode)]);
+    const choices = new Set<string>([userCode]);
     // Set-based with a bounded retry: a generator that happens to emit the
     // real code (or a duplicate) would otherwise render two identical
     // choices, which is unanswerable.
@@ -125,7 +133,7 @@ export const tripletChallenge = ({
       choices.size <= decoys && attempt < decoys * 10;
       attempt++
     ) {
-      choices.add(normalizeUserCode(generate()));
+      choices.add(formattedLike(userCode, generate()));
     }
     return { kind: `triplet`, choices: shuffle([...choices]) };
   },

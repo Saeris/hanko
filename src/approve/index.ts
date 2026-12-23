@@ -220,7 +220,8 @@ export class ApprovalClient {
       return false;
     }
 
-    this.#grant = resolved;
+    // A copy, so that each submission has a grant of its own even if the host returns the same object twice. `confirm` relies on that.
+    this.#grant = { ...resolved };
     // Prompt built from the SERVER's code, not the scanned one: a triplet
     // built from an attacker-supplied string would present decoys around a
     // code that is not the one being authorized.
@@ -239,9 +240,12 @@ export class ApprovalClient {
    * a biometric returns) and enable the approve button only once it passes.
    */
   async confirm(answer?: unknown): Promise<boolean> {
-    if (this.#state !== `confirming` || !this.#grant) return false;
+    const grant = this.#grant;
+    if (this.#state !== `confirming` || !grant) return false;
 
-    const result = await this.#challenge.verify(answer, this.#grant.userCode);
+    const result = await this.#challenge.verify(answer, grant.userCode);
+    // The user has moved on to another code. This answer says nothing about it.
+    if (this.#grant !== grant) return false;
     this.#challengeAttempts += 1;
 
     if (!result.ok) {
