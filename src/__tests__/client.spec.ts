@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   DeviceAuthClient,
   pollUntilAuthorized,
@@ -434,6 +434,16 @@ describe(`deviceAuthClient`, () => {
     expect(onHookError).toHaveBeenCalledWith(failure);
   });
 
+  it(`refuses a lifetime that is not one`, () => {
+    // WHY: no time is ever past a NaN deadline, so the client would poll a dead code for as long as the device is on. A missing data attribute read with `Number` is enough to cause it.
+    for (const expiresIn of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        () => new DeviceAuthClient({ ...base, expiresIn }),
+        `expiresIn: ${expiresIn}`
+      ).toThrow(RangeError);
+    }
+  });
+
   it(`refuses an interval that cannot be waited out`, () => {
     // WHY: a timer treats zero, a negative and NaN alike as "now", so the device would hammer the token endpoint as fast as it answers. `requestDeviceAuthorization` rejects these, but the interval can also be passed directly.
     for (const interval of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
@@ -442,6 +452,153 @@ describe(`deviceAuthClient`, () => {
         `interval: ${interval}`
       ).toThrow(RangeError);
     }
+  });
+});
+
+/** A clock and a sleep that share a timeline, so a wait takes the time it should without anyone waiting. */
+const timeline = () => {
+  let now = 0;
+  const sleeps: number[] = [];
+  return {
+    sleeps,
+    now: () => now,
+    sleepImpl: async (ms: number) => {
+      sleeps.push(ms);
+      now += ms;
+      await Promise.resolve();
+    }
+  };
+};
+
+describe(`waiting`, () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it(`never polls faster than once a second, however short the interval`, async () => {
+    // WHY: a positive interval can still be too small to be a wait. 0.000001 passed the check for "positive" and hammered the endpoint like zero did.
+    const { sleeps, ...time } = timeline();
+    const { impl } = stubFetch([
+      { error: `authorization_pending` },
+      { access_token: `tok` }
+    ]);
+    await pollUntilAuthorized({
+      ...base,
+      ...time,
+      interval: 1e-6,
+      fetchImpl: impl
+    });
+
+    expect(sleeps).toEqual([1000, 1000]);
+  });
+
+  it(`waits out an interval longer than a timer can hold`, async () => {
+    // WHY: `setTimeout` stores 32 bits. A longer delay overflows and fires after 1 ms, so asking a client to wait a month made it poll a thousand times a second.
+    vi.useFakeTimers();
+    const { impl, calls } = stubFetch([{ error: `authorization_pending` }]);
+    const month = 3_000_000;
+    void pollUntilAuthorized({
+      ...base,
+      interval: month,
+      expiresIn: month * 2,
+      fetchImpl: impl,
+      sleepImpl: sleep,
+      now: () => Date.now()
+    });
+
+    await vi.advanceTimersByTimeAsync((month - 1) * 1000);
+    expect(calls).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toHaveLength(1);
+  });
+
+  it(`reports expiry when the code dies, not when the next poll is due`, async () => {
+    // WHY: a server that says "ask once a day" about a code that lives ten minutes would leave a dead code on the screen for a day.
+    const { sleeps, ...time } = timeline();
+    const { impl, calls } = stubFetch([{ error: `authorization_pending` }]);
+
+    await expect(
+      pollUntilAuthorized({
+        ...base,
+        ...time,
+        interval: 86_400,
+        expiresIn: 600,
+        fetchImpl: impl
+      })
+    ).resolves.toEqual({ status: `expired` });
+    expect(sleeps).toEqual([600_000]);
+    expect(calls).toHaveLength(0);
+  });
+
+  it(`gives up on a request that never settles, and expires on time`, async () => {
+    // WHY: a connection can hang open for good when a router dies. Nothing else in the loop runs while it does, so the screen kept showing a code that had expired long ago. The stub ignores its signal, as some fetch replacements do.
+    vi.useFakeTimers();
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const outcome = vi.fn<(result: unknown) => void>();
+    const run = async () => {
+      outcome(
+        await pollUntilAuthorized({
+          ...base,
+          expiresIn: 60,
+          fetchImpl: async (_url, init) => {
+            signals.push(init?.signal);
+            return new Promise<Response>(() => {});
+          },
+          sleepImpl: sleep,
+          now: () => Date.now()
+        })
+      );
+    };
+    void run();
+
+    // 5s of waiting and 30s of hanging, then a 10s backoff before trying again.
+    await vi.advanceTimersByTimeAsync(44_000);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(signals).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect(outcome).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(outcome).toHaveBeenCalledExactlyOnceWith({ status: `expired` });
+  });
+
+  it(`stops at once when dismissed during a request`, async () => {
+    // WHY: the request now has its own signal. If the caller's no longer reached it, closing the screen would leave the request running for up to 30 seconds.
+    const controller = new AbortController();
+    const outcome = pollUntilAuthorized({
+      ...base,
+      signal: controller.signal,
+      fetchImpl: async (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(`abort`, () => {
+            reject(new Error(`aborted`));
+          });
+          controller.abort();
+        })
+    });
+
+    await expect(outcome).resolves.toEqual({ status: `aborted` });
+  }, 1000);
+
+  it(`returns to the server's interval once the server answers again`, async () => {
+    // WHY: one short outage used to leave the device asking once a minute for the rest of the flow, so the user stood in front of the screen long after approving.
+    const { sleeps, ...time } = timeline();
+    await pollUntilAuthorized({
+      ...base,
+      ...time,
+      fetchImpl: stubHttp([
+        [400, `{"error":"slow_down"}`],
+        [503, ``],
+        [503, ``],
+        [400, `{"error":"authorization_pending"}`],
+        TOKEN_REPLY
+      ])
+    });
+
+    // `slow_down` is permanent, so 10 is what it comes back to and not the original 5.
+    expect(sleeps).toEqual([5000, 10_000, 20_000, 40_000, 10_000]);
   });
 });
 
@@ -493,17 +650,27 @@ describe(`requestDeviceAuthorization`, () => {
         `interval: ${JSON.stringify(interval)}`
       ).rejects.toThrow(/unexpected body/u);
     }
+  });
 
-    // Overflows to Infinity when parsed, which JSON.stringify cannot produce.
-    const overflowing = JSON.stringify(valid).replace(
-      `"interval":5`,
-      `"interval":1e999`
-    );
-    await expect(
-      requestDeviceAuthorization({
-        authorizationUrl: `https://example.com/authorize`,
-        fetchImpl: stubHttp([[200, overflowing]])
-      })
-    ).rejects.toThrow(/unexpected body/u);
+  it(`rejects a lifetime or an interval that overflows to infinity`, async () => {
+    // WHY: `1e999` is valid JSON for a number, and parses to Infinity. A lifetime of that never ends.
+    for (const field of [`"interval":5`, `"expires_in":900`]) {
+      const overflowing = JSON.stringify(valid).replace(
+        field,
+        `${field.split(`:`)[0]}:1e999`
+      );
+      await expect(
+        requestDeviceAuthorization({
+          authorizationUrl: `https://example.com/authorize`,
+          fetchImpl: stubHttp([[200, overflowing]])
+        }),
+        `overflowing ${field}`
+      ).rejects.toThrow(/unexpected body/u);
+    }
+    for (const expires_in of [0, -5]) {
+      await expect(request({ ...valid, expires_in })).rejects.toThrow(
+        /unexpected body/u
+      );
+    }
   });
 });

@@ -194,6 +194,7 @@ describe(`poll machine`, () => {
 
 const context = (overrides: Partial<PollContext> = {}): PollContext => ({
   intervalSeconds: 5,
+  serverIntervalSeconds: 5,
   deadline: 1_000_000,
   attempts: 0,
   ...overrides
@@ -219,7 +220,7 @@ describe(`poll context`, () => {
 
     // They diverge as they compound: +5 stays linear, ×2 grows.
     expect(
-      pollContextTransition(context({ intervalSeconds: 20 }), {
+      pollContextTransition(context({ serverIntervalSeconds: 20 }), {
         type: `SLOW_DOWN`
       }).intervalSeconds
     ).toBe(25);
@@ -229,6 +230,16 @@ describe(`poll context`, () => {
         type: `NETWORK_ERROR`
       }).intervalSeconds
     ).toBe(40);
+  });
+
+  it(`never backs off to less than the server asked for`, () => {
+    // WHY: the ceiling is for our own doubling. Applied to a server that asked for two minutes it halves the wait, so the client speeds up exactly when the server is struggling.
+    expect(
+      pollContextTransition(
+        context({ intervalSeconds: 120, serverIntervalSeconds: 120 }),
+        { type: `NETWORK_ERROR` }
+      ).intervalSeconds
+    ).toBe(120);
   });
 
   it(`caps backoff so a long outage cannot stall the flow`, () => {

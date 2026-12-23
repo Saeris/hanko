@@ -182,8 +182,10 @@ const POLL_TRANSITIONS: {
  * `waiting` at 5s and `waiting` at 20s are the same state, different context.
  */
 export interface PollContext {
-  /** Current wait between polls, in seconds. */
+  /** Current wait between polls, in seconds. Longer than {@link serverIntervalSeconds} while the server cannot be reached. */
   intervalSeconds: number;
+  /** What the server asked for, raised by every `slow_down`. The wait never goes below it, and returns to it when an outage ends. */
+  serverIntervalSeconds: number;
   /** When the flow is over regardless of the server, in ms on the client's own clock. Close to epoch time by default, but not adjusted when the wall clock is. */
   deadline: number;
   /** Polls attempted. Useful for UI ("still waiting…") and diagnostics. */
@@ -206,7 +208,7 @@ export const isPollSettled = (state: PollState): boolean =>
 /** RFC 8628 §3.5: `slow_down` adds exactly this many seconds, permanently. */
 export const SLOW_DOWN_INCREMENT_SECONDS = 5;
 
-/** Ceiling for network backoff, so a long outage cannot stall the flow. */
+/** Ceiling for network backoff, so a long outage cannot stall the flow. A server that asks for a longer interval than this still gets it. */
 export const MAX_BACKOFF_SECONDS = 60;
 
 /**
@@ -223,10 +225,13 @@ export const pollContextTransition = (
 ): PollContext => {
   switch (event.type) {
     case `SLOW_DOWN`: {
-      // Additive and sticky. Never reset on a later success.
+      // Additive and sticky. Never reset on a later success. Added to what the server asked for, not to a backoff it knows nothing about.
+      const intervalSeconds =
+        context.serverIntervalSeconds + SLOW_DOWN_INCREMENT_SECONDS;
       return {
         ...context,
-        intervalSeconds: context.intervalSeconds + SLOW_DOWN_INCREMENT_SECONDS,
+        intervalSeconds,
+        serverIntervalSeconds: intervalSeconds,
         attempts: context.attempts + 1
       };
     }
@@ -235,15 +240,20 @@ export const pollContextTransition = (
       // failures specifically, as distinct from the server's pacing signal.
       return {
         ...context,
-        intervalSeconds: Math.min(
-          context.intervalSeconds * 2,
-          MAX_BACKOFF_SECONDS
+        intervalSeconds: Math.max(
+          context.serverIntervalSeconds,
+          Math.min(context.intervalSeconds * 2, MAX_BACKOFF_SECONDS)
         ),
         attempts: context.attempts + 1
       };
     }
     case `AUTHORIZATION_PENDING`: {
-      return { ...context, attempts: context.attempts + 1 };
+      // An answer means any outage is over, so the backoff is too.
+      return {
+        ...context,
+        intervalSeconds: context.serverIntervalSeconds,
+        attempts: context.attempts + 1
+      };
     }
     case `FAILED`: {
       return { ...context, error: event.error };
