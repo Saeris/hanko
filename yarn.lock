@@ -1215,12 +1215,20 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@saeris/handoku@npm:^0.1.0":
+  version: 0.1.0
+  resolution: "@saeris/handoku@npm:0.1.0"
+  checksum: 10/db061b97222cdd08c06f5decaa9c88b61ce263d987648d76da0b6df3f829a5e3c08609c1609e43254743a4c41b8d71b62194d19fdac415d6aa1fdf1eb3e025ff
+  languageName: node
+  linkType: hard
+
 "@saeris/hanko-example-astro@workspace:examples/astro":
   version: 0.0.0-use.local
   resolution: "@saeris/hanko-example-astro@workspace:examples/astro"
   dependencies:
     "@astrojs/node": "npm:^11.1.0"
     "@astrojs/vercel": "npm:~11.0.8"
+    "@saeris/handoku": "npm:^0.1.0"
     "@saeris/hanko": "link:../.."
     "@types/node": "npm:^25.9.1"
     astro: "npm:~7.2.2"
