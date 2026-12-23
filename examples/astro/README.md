@@ -12,9 +12,7 @@ yarn demo
 Open <http://localhost:4321>. Two browser windows are enough to walk the flow —
 one on `/tv`, one on `/link` — and the typed-code path works fully.
 
-That builds the library first. The example imports `@saeris/hanko` by package
-name and resolves through its `exports` map, so it exercises the published
-surface rather than reaching into source.
+That builds the library first. The example imports `@saeris/hanko` by package name. `yarn demo` serves it from the library's source, through the `@saeris/hanko-source` export condition that `astro.config.mjs` turns on for the dev server, so an edit to the library shows up without a rebuild. `astro build` leaves the condition off and uses the built package, the way your app will.
 
 ## With a real phone
 
@@ -142,8 +140,7 @@ and may need the URL opened from a QR rather than typed.
    same tunnel URL**, not `localhost`. It shows a code and a QR and polls.
 3. **Phone:** the approval screen opens a camera first. Point it at the QR, or
    tap "enter the code instead".
-4. **Phone:** check the code shown matches the one on that device, then
-   approve or deny.
+4. **Phone:** check that the device named is the one you are signing in, and that the code matches the one on its screen, then approve or deny.
 5. **Second screen:** its next poll picks up the decision and the whole panel
    becomes an outcome — the code and QR are stale by then.
 6. **Phone:** you land on `/account`, where the new device appears as a row
@@ -166,12 +163,11 @@ screens**, followed by approve or deny. It is not a memory test. An earlier
 version of this demo made you re-type the code you had just typed, which proved
 nothing and is friction Plex, Steam and Discord all avoid.
 
-So the approval screen shows two things — which client is asking, and the code
-to check against that device — and then two buttons.
+So the approval screen shows which client is asking and the code to check against that device, warns you to approve only a sign-in you started yourself, and offers two buttons of the same size. The name comes from `describeClient` on the server, not from the device, because a device can call itself anything.
 
-`hanko` still ships `codeEntryChallenge` and `tripletChallenge` for hosts that
-want a higher bar on a riskier action. The demo does not use them, because the
-RFC does not ask for them here.
+The comparison only helps someone who has the real device in front of them. It does not stop an attacker who sends their own code and talks a user through approving it; the [security section][security] of the main README covers what does.
+
+`hanko` still ships `codeEntryChallenge` and `tripletChallenge` for hosts that want to slow the user down before a riskier action. They run entirely in the browser and the server never hears the result, so they are a prompt to look, not proof that anyone did. The demo does not use them, because the RFC does not ask for them here.
 
 ## The device list
 
@@ -201,22 +197,15 @@ can be followed across three devices without attaching a debugger to any.
 | `/signin`  | your phone            | resolves an ATProto handle to a DID           |
 | `/account` | your phone            | signed-in devices, revoke, sign out           |
 
-`/tv` is inline CSS and dependency-free JavaScript, so it costs nothing on
-modest hardware.
+`/tv` polls with `DeviceAuthClient` from `@saeris/hanko/client`, so the pacing, the backing off and the decision about when to give up are the library's, and the page only says what each outcome looks like.
 
 The phone surfaces carry a bottom nav bar; `/tv` does not, since it has no
-pointer or keyboard to operate one. Signing in there sends the device to
-`/account` after a moment, standing in for the content a real one would show.
+pointer or keyboard to operate one. Signing in there stays on that screen and says who signed in, standing in for the content a real one would show.
 
 ## What this demo takes shortcuts on
 
-- **`MemoryDeviceGrantStore`** dies with the process and is not shared between
-  instances. Correct for one Node process, wrong for the edge deployment this
-  library targets — swap in `KvDeviceGrantStore`.
-- **In-memory rate limiting.** Five attempts per minute per (IP, code), which
-  is what makes the 4-character code safe — at ~17 bits it is trivially
-  brute-forceable without a cap. Per-instance, so an attacker on a real
-  deployment would spread attempts across instances; use a shared store there.
+- **`MemoryDeviceGrantStore`** dies with the process and is not shared between instances. That is right for one Node process and wrong for several: there, use your database or a `KvDeviceGrantStore` over something with an atomic compare-and-set, such as Redis or a Durable Object. Cloudflare Workers KV has no such operation and will not work.
+- **In-memory rate limiting.** Ten requests per minute per signed-in approver, and approving a device takes two. Counts are per instance, so a real deployment with several needs a shared limiter. `/api/device/authorize` has no limit here at all, and yours should: it takes no sign-in, and every call stores a grant.
 - **`checkOrigin: false`.** Astro rejects form-encoded POSTs whose `Origin`
   does not match, which is right for browser forms and wrong for the device
   endpoints — a Fire Stick sends no `Origin`, and the RFC requires form
@@ -240,3 +229,4 @@ pointer or keyboard to operate one. Signing in there sends the device to
 
 [portless]: https://github.com/vercel-labs/portless
 [handoku]: https://github.com/Saeris/handoku
+[security]: ../../README.md#-what-it-protects-and-what-it-does-not

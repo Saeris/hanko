@@ -53,8 +53,6 @@ const subject = authenticate(Astro.request);
         </div>
         <form id="lookup" class="step hidden">
           <p class="lead">Enter the code shown on the other device.</p>
-
-          <p class="lead">Enter the code shown on the other device.</p>
           <label class="field">
             <span>Code from the screen</span>
             <input
@@ -79,17 +77,17 @@ const subject = authenticate(Astro.request);
         <div id="confirm" class="step hidden">
           <div class="callout">
             <span class="callout-label">Signing in</span>
-            <strong class="callout-client" id="client-name">
-              A device
-            </strong>
+            <strong class="callout-client" id="client-name"></strong>
+            <span class="callout-id" id="client-id"></span>
+            <span class="callout-label">Code on its screen</span>
+            <strong class="callout-code" id="grant-code"></strong>
           </div>
 
           <p class="lead">
-            You entered the code from this device's screen, which is what proves
-            you can see it. Approve only if you started this sign-in.
+            Check that the device in front of you shows this exact code. Only
+            approve a sign-in you started yourself: approving hands that device
+            your account, and a code someone sent you is theirs, not yours.
           </p>
-
-          <p class="error hidden" id="error" role="alert" />
 
           <div class="actions">
             <button class="btn primary" id="approve" type="button">
@@ -130,7 +128,6 @@ const subject = authenticate(Astro.request);
     const lookup = $(`lookup`) as HTMLFormElement;
     const codeInput = $(`code`) as HTMLInputElement;
     const approveBtn = $(`approve`) as HTMLButtonElement;
-    const error = $(`error`);
     const outcome = $(`outcome`);
     const scanner = $(`scanner`);
     const video = $(`video`) as HTMLVideoElement;
@@ -162,15 +159,27 @@ const subject = authenticate(Astro.request);
         const res = await fetch(
           `/api/link?user_code=${encodeURIComponent(userCode)}`
         );
-        if (!res.ok) return null;
+        // Only a 404 is about the code. A limit or a server fault says nothing
+        // about it, and reporting one as a bad code sends the user off to
+        // check something that was right.
+        if (res.status === 404) return null;
+        if (!res.ok) throw new Error(`lookup failed: ${res.status}`);
         const body = (await res.json()) as {
           user_code: string;
           client_id?: string;
+          client_name?: string;
         };
-        return { userCode: body.user_code, clientId: body.client_id };
+        return {
+          userCode: body.user_code,
+          clientId: body.client_id,
+          client:
+            body.client_name === undefined
+              ? undefined
+              : { name: body.client_name }
+        };
       },
       submit: async (userCode, approved) => {
-        await fetch(`/api/link`, {
+        const res = await fetch(`/api/link`, {
           method: `POST`,
           headers: { "content-type": `application/x-www-form-urlencoded` },
           body: new URLSearchParams({
@@ -178,6 +187,9 @@ const subject = authenticate(Astro.request);
             approved: String(approved)
           })
         });
+        // `fetch` resolves on a refusal too, and resolving here is what puts
+        // "Approved" on the screen.
+        if (!res.ok) throw new Error(`decision failed: ${res.status}`);
       },
       // No challenge, because RFC 8628 §3.3.1 does not ask for one:
       //
@@ -206,7 +218,12 @@ const subject = authenticate(Astro.request);
           if (to === `confirming` && client.grant) {
             // Both halves of what §3.3.1 asks the server to show: which device
             // is asking, and the code to compare against that device's screen.
-            $(`client-name`).textContent = client.grant.clientId ?? `A device`;
+            const { userCode, clientId, client: known } = client.grant;
+            $(`grant-code`).textContent = userCode;
+            $(`client-name`).textContent = known?.name ?? `An unknown device`;
+            // The id as well: a name is only as honest as whoever chose it.
+            $(`client-id`).textContent = clientId ?? ``;
+            show(outcome, false);
 
             // `noChallenge` passes immediately; running it here keeps the
             // machine's contract intact rather than special-casing the button.
@@ -223,13 +240,6 @@ const subject = authenticate(Astro.request);
             showCodeEntry();
             client.reset();
           }
-        },
-        onChallengeFailed: (_reason, attempts) => {
-          error.textContent =
-            attempts > 2
-              ? `Still no match. Check the code on the other screen.`
-              : `That does not match.`;
-          show(error, true);
         },
         onSettled: (state) => {
           show($(`confirm`), false);
@@ -251,8 +261,13 @@ const subject = authenticate(Astro.request);
           }
         },
         onError: () => {
-          error.textContent = `Could not reach the server. Try again.`;
-          show(error, true);
+          // Covers a refusal as well as a dead connection: the code may have
+          // run out while the user was reading. Back to typing either way.
+          outcome.textContent = `That did not go through. Wait a moment, check the code on the other screen, and try again.`;
+          outcome.dataset.tone = `bad`;
+          show(outcome, true);
+          client.reset();
+          showCodeEntry();
         }
       }
     });
@@ -465,6 +480,20 @@ const subject = authenticate(Astro.request);
     color: var(--ink-dim);
   }
 
+  .callout-client {
+    font-size: 1.2rem;
+  }
+
+  .callout-id {
+    font-size: 0.8rem;
+    color: var(--ink-dim);
+    overflow-wrap: anywhere;
+  }
+
+  .callout-id:empty {
+    display: none;
+  }
+
   .callout-code {
     font-size: 1.9rem;
     font-weight: 700;
@@ -495,8 +524,10 @@ const subject = authenticate(Astro.request);
   }
 
   .actions {
+    /* Equal widths: RFC 10027 §6.1.14 asks for declining to be as prominent as
+       granting, so that approving is not the thing a hurried thumb finds. */
     display: grid;
-    grid-template-columns: 1fr auto;
+    grid-template-columns: 1fr 1fr;
     gap: 0.75rem;
   }
 
@@ -527,12 +558,6 @@ const subject = authenticate(Astro.request);
     background: transparent;
     border-color: var(--line);
     color: var(--ink);
-  }
-
-  .error {
-    margin: 0;
-    color: var(--bad);
-    font-size: 0.875rem;
   }
 
   .outcome {
