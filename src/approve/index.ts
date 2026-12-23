@@ -26,6 +26,7 @@ import {
   type QrScanner
 } from "../scanner.js";
 import { noChallenge, type ChallengeStrategy } from "../challenge.js";
+import { runHook } from "../run-hook.js";
 import type { ClientDescription } from "../types.js";
 
 /** What the approval endpoint tells us about a code. */
@@ -46,6 +47,7 @@ export interface ResolvedGrant {
   expiresInSeconds?: number;
 }
 
+/** Observers of the approval. All optional. One that throws or rejects cannot fail the approval around it. */
 export interface ApprovalHooks {
   /** Any successful transition. The main binding point for a UI. */
   onTransition?: (from: ApprovalState, to: ApprovalState) => void;
@@ -59,6 +61,8 @@ export interface ApprovalHooks {
   onSettled?: (state: ApprovalState) => void;
   /** Recoverable failure — camera or network. */
   onError?: (error: unknown, state: ApprovalState) => void;
+  /** Another hook threw or rejected. Defaults to `console.error`. */
+  onHookError?: (error: unknown) => void;
 }
 
 export interface ApprovalClientOptions {
@@ -146,9 +150,15 @@ export class ApprovalClient {
     if (to === from) return false;
 
     this.#state = to;
-    this.#hooks.onTransition?.(from, to);
-    if (isApprovalSettled(to)) this.#hooks.onSettled?.(to);
+    this.#notify(() => this.#hooks.onTransition?.(from, to));
+    if (isApprovalSettled(to)) {
+      this.#notify(() => this.#hooks.onSettled?.(to));
+    }
     return true;
+  }
+
+  #notify(call: () => unknown): void {
+    void runHook(call, this.#hooks.onHookError);
   }
 
   /** Open the scanner (in-app path). */
@@ -172,7 +182,7 @@ export class ApprovalClient {
       detected = await this.#scanner.detect(source);
     } catch (error) {
       this.#send({ type: `ERROR` });
-      this.#hooks.onError?.(error, this.#state);
+      this.#notify(() => this.#hooks.onError?.(error, this.#state));
       return null;
     }
 
@@ -194,14 +204,14 @@ export class ApprovalClient {
    */
   async submitCode(userCode: string): Promise<boolean> {
     if (!this.#send({ type: `CODE`, userCode })) return false;
-    this.#hooks.onCode?.(userCode);
+    this.#notify(() => this.#hooks.onCode?.(userCode));
 
     let resolved: ResolvedGrant | null;
     try {
       resolved = await this.#resolve(userCode);
     } catch (error) {
       this.#send({ type: `ERROR` });
-      this.#hooks.onError?.(error, this.#state);
+      this.#notify(() => this.#hooks.onError?.(error, this.#state));
       return false;
     }
 
@@ -218,7 +228,7 @@ export class ApprovalClient {
     this.#challengePassed = false;
     this.#challengeAttempts = 0;
     this.#send({ type: `RESOLVED` });
-    this.#hooks.onResolved?.(resolved, this.#prompt);
+    this.#notify(() => this.#hooks.onResolved?.(resolved, this.#prompt));
     return true;
   }
 
@@ -237,7 +247,9 @@ export class ApprovalClient {
     if (!result.ok) {
       this.#challengePassed = false;
       this.#send({ type: `CHALLENGE_FAILED` });
-      this.#hooks.onChallengeFailed?.(result.reason, this.#challengeAttempts);
+      this.#notify(() =>
+        this.#hooks.onChallengeFailed?.(result.reason, this.#challengeAttempts)
+      );
       return false;
     }
 
@@ -277,7 +289,7 @@ export class ApprovalClient {
       await this.#submit(this.#grant.userCode, approved);
     } catch (error) {
       this.#send({ type: `ERROR` });
-      this.#hooks.onError?.(error, this.#state);
+      this.#notify(() => this.#hooks.onError?.(error, this.#state));
       return false;
     }
 

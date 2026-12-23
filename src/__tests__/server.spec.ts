@@ -514,6 +514,44 @@ describe(`hooks`, () => {
     ]);
   });
 
+  it(`survives a hook-error reporter that fails itself, at once or later`, async () => {
+    // WHY: an unhandled rejection ends a Node process. An error reporter is often an async call to a logging service, so it fails exactly when the rest is failing too, and one bad telemetry call would take down every sign-in in flight.
+    const unhandled = vi.fn<(reason: unknown) => void>();
+    process.on(`unhandledRejection`, unhandled);
+    const failure = new Error(`logger is down`);
+    const reporters: NonNullable<GrantHooks[`onHookError`]>[] = [
+      () => {
+        throw failure;
+      },
+      // oxlint-disable-next-line typescript/no-misused-promises -- the mistake under test: TypeScript alone accepts it
+      async () => Promise.reject(failure)
+    ];
+    for (const onHookError of reporters) {
+      const { server } = setup({
+        hooks: {
+          onHookError,
+          onApproved: () => {
+            throw failure;
+          }
+        }
+      });
+      const res = await server.requestAuthorization();
+      await expect(
+        server.approve(res.user_code, { subject: `a` })
+      ).resolves.toEqual({ ok: true });
+      await expect(server.poll(res.device_code)).resolves.toMatchObject({
+        status: `approved`
+      });
+    }
+    // Node reports these after the microtask queue drains.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    process.off(`unhandledRejection`, unhandled);
+
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
   it(`logs a hook failure when nobody is listening for one`, async () => {
     // WHY: surviving the error must not mean hiding it.
     const log = vi.spyOn(console, `error`).mockImplementation(() => {});

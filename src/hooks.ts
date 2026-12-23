@@ -5,6 +5,7 @@
  */
 
 import type { GrantEvent, GrantState } from "./machine.js";
+import { runHook } from "./run-hook.js";
 import type { DeviceGrant } from "./types.js";
 
 /**
@@ -35,34 +36,12 @@ export interface GrantHooks {
    * Not an error — a user tapping twice legitimately produces one — but worth surfacing, since a burst of them means a confused caller.
    */
   onRejected?: (state: GrantState, event: GrantEvent[`type`]) => void;
-  /** Another hook threw or rejected. Defaults to `console.error`. */
+  /** Another hook threw or rejected. Defaults to `console.error`. If this fails too, that error is dropped. */
   onHookError?: (error: unknown) => void;
 }
 
-const reportHookError = (hooks: GrantHooks, error: unknown): void => {
-  if (!hooks.onHookError) {
-    // oxlint-disable-next-line no-console -- the caller supplied no other place for it, and dropping the error would hide a broken hook
-    console.error(`[hanko] a lifecycle hook failed`, error);
-    return;
-  }
-  try {
-    hooks.onHookError(error);
-  } catch {
-    // Nowhere left to report to.
-  }
-};
-
-/**
- * Run one hook without letting it fail the request.
- *
- * Awaited here because an async function is assignable to a hook that returns void, and its rejection would otherwise be unhandled, which ends a Node process. Callers do not wait: a synchronous hook has already run by the time this returns.
- */
-const run = async (hooks: GrantHooks, call: () => unknown): Promise<void> => {
-  try {
-    await call();
-  } catch (error) {
-    reportHookError(hooks, error);
-  }
+const run = (hooks: GrantHooks, call: () => unknown): void => {
+  void runHook(call, hooks.onHookError);
 };
 
 /** Announce a transition the store has accepted. */
@@ -72,27 +51,27 @@ export const announce = (
   event: GrantEvent,
   grant: DeviceGrant
 ): void => {
-  void run(hooks, () => hooks.onTransition?.(from, grant.status, grant));
+  run(hooks, () => hooks.onTransition?.(from, grant.status, grant));
 
   switch (event.type) {
     case `APPROVE`: {
-      void run(hooks, () => hooks.onApproved?.(event.subject, grant));
+      run(hooks, () => hooks.onApproved?.(event.subject, grant));
       break;
     }
     case `DENY`: {
-      void run(hooks, () => hooks.onDenied?.(grant));
+      run(hooks, () => hooks.onDenied?.(grant));
       break;
     }
     case `EXPIRE`: {
-      void run(hooks, () => hooks.onExpired?.(grant));
+      run(hooks, () => hooks.onExpired?.(grant));
       break;
     }
     case `REDEEM`: {
-      void run(hooks, () => hooks.onRedeemed?.(grant.subject ?? ``, grant));
+      run(hooks, () => hooks.onRedeemed?.(grant.subject ?? ``, grant));
       break;
     }
     case `INVALIDATE`: {
-      void run(hooks, () => hooks.onInvalid?.(event.error, grant));
+      run(hooks, () => hooks.onInvalid?.(event.error, grant));
       break;
     }
     // no default
@@ -105,5 +84,5 @@ export const announceRejected = (
   state: GrantState,
   event: GrantEvent
 ): void => {
-  void run(hooks, () => hooks.onRejected?.(state, event.type));
+  run(hooks, () => hooks.onRejected?.(state, event.type));
 };

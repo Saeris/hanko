@@ -23,6 +23,7 @@ import {
   type PollFailure,
   type PollState
 } from "../machine.js";
+import { runHook } from "../run-hook.js";
 import { DEVICE_CODE_GRANT_TYPE } from "../types.js";
 import type {
   DeviceAuthorizationError,
@@ -35,7 +36,7 @@ export interface TokenEndpointResponse {
   [key: string]: unknown;
 }
 
-/** Observers of the poll loop. All optional, all fire after the move. */
+/** Observers of the poll loop. All optional, all fire after the move. One that throws or rejects cannot end the flow or lose its tokens. */
 export interface PollHooks {
   /** Any successful transition, with the context that produced it. */
   onTransition?: (from: PollState, to: PollState, context: PollContext) => void;
@@ -48,6 +49,8 @@ export interface PollHooks {
   onSlowDown?: (intervalSeconds: number, context: PollContext) => void;
   /** A request failed at the network level, or the server answered 429 or 5xx. The flow continues. */
   onNetworkError?: (error: unknown, context: PollContext) => void;
+  /** Another hook threw or rejected. Defaults to `console.error`. */
+  onHookError?: (error: unknown) => void;
 }
 
 /**
@@ -243,7 +246,11 @@ export class DeviceAuthClient {
 
     if (to === from) return;
     this.#state = to;
-    this.#hooks.onTransition?.(from, to, this.context);
+    this.#notify(() => this.#hooks.onTransition?.(from, to, this.context));
+  }
+
+  #notify(call: () => unknown): void {
+    void runHook(call, this.#hooks.onHookError);
   }
 
   /**
@@ -306,7 +313,7 @@ export class DeviceAuthClient {
       // nothing wrong and the code is still valid. The context reducer applies
       // exponential backoff here, unlike `slow_down`'s fixed +5s.
       this.#send({ type: `NETWORK_ERROR` });
-      this.#hooks.onNetworkError?.(error, this.context);
+      this.#notify(() => this.#hooks.onNetworkError?.(error, this.context));
       return;
     }
 
@@ -322,13 +329,17 @@ export class DeviceAuthClient {
     this.#send(event);
 
     if (event.type === `AUTHORIZATION_PENDING`) {
-      this.#hooks.onPending?.(this.context);
+      this.#notify(() => this.#hooks.onPending?.(this.context));
     } else if (event.type === `SLOW_DOWN`) {
-      this.#hooks.onSlowDown?.(this.#context.intervalSeconds, this.context);
+      this.#notify(() =>
+        this.#hooks.onSlowDown?.(this.#context.intervalSeconds, this.context)
+      );
     } else if (event.type === `NETWORK_ERROR`) {
-      this.#hooks.onNetworkError?.(
-        new Error(`token endpoint returned ${res.status}`),
-        this.context
+      this.#notify(() =>
+        this.#hooks.onNetworkError?.(
+          new Error(`token endpoint returned ${res.status}`),
+          this.context
+        )
       );
     }
   }

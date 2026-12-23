@@ -160,6 +160,29 @@ describe(`approval client`, () => {
     ]);
   });
 
+  it(`reports a recorded approval as one even when a hook fails`, async () => {
+    // WHY: by then the server has the decision. An error escaping from a hook would reject `approve()`, and the page would tell the user it did not work while their device signs in.
+    const failure = new Error(`render failed`);
+    const onHookError = vi.fn<NonNullable<ApprovalHooks[`onHookError`]>>();
+    const { client } = setup({
+      hooks: {
+        onHookError,
+        onTransition: () => {
+          throw failure;
+        },
+        onSettled: () => {
+          throw failure;
+        }
+      }
+    });
+
+    await client.submitCode(`WDJB-MJHT`);
+    await client.confirm();
+    await expect(client.approve()).resolves.toBe(true);
+    expect(client.state).toBe(`approved`);
+    expect(onHookError).toHaveBeenCalledWith(failure);
+  });
+
   it(`recovers from a network failure`, async () => {
     // WHY: venue wifi drops. The user must be able to retry rather than being
     // told their code was rejected.
