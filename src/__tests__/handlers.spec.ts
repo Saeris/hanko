@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { createAuthorizationHandler, createHandlers } from "../handlers.js";
 import { HankoServer } from "../server.js";
+import { DEVICE_CODE_GRANT_TYPE } from "../types.js";
 import { KvDeviceGrantStore } from "../stores/kv.js";
 import type { KeyValueAdapter } from "../stores/kv.js";
 
@@ -23,12 +24,18 @@ const fakeKv = (): KeyValueAdapter & { store: Map<string, string> } => {
 
 const setup = ({
   subject = `did:plc:example`,
-  rateLimit
-}: { subject?: string | null; rateLimit?: () => boolean } = {}) => {
+  rateLimit,
+  now
+}: {
+  subject?: string | null;
+  rateLimit?: () => boolean;
+  now?: () => number;
+} = {}) => {
   const kv = fakeKv();
   const server = new HankoServer({
     store: new KvDeviceGrantStore({ kv }),
-    verificationUri: `https://example.com/link`
+    verificationUri: `https://example.com/link`,
+    now
   });
   const createSession = vi.fn<(subject: string) => unknown>((s) => ({
     access_token: `tok-${s}`
@@ -49,6 +56,46 @@ const post = (url: string, body: Record<string, string>): Request =>
     body: new URLSearchParams(body)
   });
 
+/** A well-formed device poll: what a compliant client sends. */
+const poll = (deviceCode: string): Request =>
+  post(`https://api.test/device/token`, {
+    grant_type: DEVICE_CODE_GRANT_TYPE,
+    device_code: deviceCode
+  });
+
+/** A POST whose body and content type are sent exactly as given. */
+const raw = (url: string, contentType: string, body: string): Request =>
+  new Request(url, {
+    method: `POST`,
+    headers: { "content-type": contentType },
+    body
+  });
+
+const startFlow = async (
+  handlers: ReturnType<typeof createHandlers>
+): Promise<{ device_code: string; user_code: string }> => {
+  const response = await handlers.authorize(
+    post(`https://api.test/device/authorize`, {})
+  );
+  return (await response.json()) as {
+    device_code: string;
+    user_code: string;
+  };
+};
+
+/** Everything a caller can observe about a response. */
+const observed = async (
+  response: Response
+): Promise<{
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}> => ({
+  status: response.status,
+  headers: Object.fromEntries(response.headers),
+  body: await response.text()
+});
+
 describe(`edge handlers`, () => {
   it(`carries a whole flow across separate requests`, async () => {
     // WHY: the point of the edge story. Nothing is held in the instance
@@ -64,9 +111,7 @@ describe(`edge handlers`, () => {
       user_code: string;
     };
 
-    const pending = await handlers.token(
-      post(`https://api.test/device/token`, { device_code: grant.device_code })
-    );
+    const pending = await handlers.token(poll(grant.device_code));
     expect(pending.status).toBe(400);
     await expect(pending.json()).resolves.toEqual({
       error: `authorization_pending`
@@ -80,9 +125,7 @@ describe(`edge handlers`, () => {
     );
     expect(approved.status).toBe(200);
 
-    const redeemed = await handlers.token(
-      post(`https://api.test/device/token`, { device_code: grant.device_code })
-    );
+    const redeemed = await handlers.token(poll(grant.device_code));
     await expect(redeemed.json()).resolves.toEqual({
       access_token: `tok-did:plc:example`
     });
@@ -94,9 +137,7 @@ describe(`edge handlers`, () => {
     // `authorization_pending` would make hanko's server incompatible with any
     // client it did not ship itself.
     const { handlers } = setup();
-    const response = await handlers.token(
-      post(`https://api.test/device/token`, { device_code: `nope` })
-    );
+    const response = await handlers.token(poll(`nope`));
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual({ error: `expired_token` });
   });
@@ -158,9 +199,7 @@ describe(`edge handlers`, () => {
       post(`https://api.test/link`, { user_code: grant.user_code })
     );
 
-    const polled = await handlers.token(
-      post(`https://api.test/device/token`, { device_code: grant.device_code })
-    );
+    const polled = await handlers.token(poll(grant.device_code));
     await expect(polled.json()).resolves.toEqual({ error: `access_denied` });
   });
 
@@ -195,6 +234,192 @@ describe(`edge handlers`, () => {
         headers: { "content-type": `application/json` },
         body: JSON.stringify({ client_id: `taproom-tv` })
       })
+    );
+    expect(response.status).toBe(200);
+  });
+
+  it(`requires grant_type, so a request is only ever read as the grant it names`, async () => {
+    // WHY: RFC 8628 §3.4 makes `grant_type` REQUIRED. A token endpoint that
+    // ignores it redeems device codes for requests that never asked to.
+    const { handlers, createSession } = setup();
+    const grant = await startFlow(handlers);
+    await handlers.approval(
+      post(`https://api.test/link`, {
+        user_code: grant.user_code,
+        approved: `true`
+      })
+    );
+
+    const attempts: Record<string, string>[] = [
+      { device_code: grant.device_code },
+      // RFC 6749 §3.2: a parameter sent without a value counts as omitted.
+      { grant_type: ``, device_code: grant.device_code }
+    ];
+    for (const body of attempts) {
+      const response = await handlers.token(
+        post(`https://api.test/device/token`, body)
+      );
+      expect(response.status).toBe(400);
+      expect(response.headers.get(`cache-control`)).toBe(`no-store`);
+      await expect(response.json()).resolves.toEqual({
+        error: `invalid_request`
+      });
+    }
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it(`refuses another grant type without spending the approval the device is waiting for`, async () => {
+    // WHY: redeeming is one-shot. A wrong request that consumed the grant would
+    // sign nobody in and leave the real device with `expired_token`.
+    const { handlers, createSession } = setup();
+    const grant = await startFlow(handlers);
+    await handlers.approval(
+      post(`https://api.test/link`, {
+        user_code: grant.user_code,
+        approved: `true`
+      })
+    );
+
+    const wrong = await handlers.token(
+      post(`https://api.test/device/token`, {
+        grant_type: `authorization_code`,
+        device_code: grant.device_code
+      })
+    );
+    expect(wrong.status).toBe(400);
+    expect(wrong.headers.get(`cache-control`)).toBe(`no-store`);
+    await expect(wrong.json()).resolves.toEqual({
+      error: `unsupported_grant_type`
+    });
+    expect(createSession).not.toHaveBeenCalled();
+
+    const correct = await handlers.token(poll(grant.device_code));
+    await expect(correct.json()).resolves.toEqual({
+      access_token: `tok-did:plc:example`
+    });
+  });
+
+  it(`reports a missing device_code as a broken request, not an expired code`, async () => {
+    // WHY: `expired_token` tells a device to start over. A client that forgot
+    // the parameter has a bug, and restarting the flow would never fix it.
+    const { handlers } = setup();
+    const attempts: Record<string, string>[] = [
+      { grant_type: DEVICE_CODE_GRANT_TYPE },
+      { grant_type: DEVICE_CODE_GRANT_TYPE, device_code: `` }
+    ];
+    for (const body of attempts) {
+      const response = await handlers.token(
+        post(`https://api.test/device/token`, body)
+      );
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({
+        error: `invalid_request`
+      });
+    }
+  });
+
+  it(`answers unknown, expired and decided codes identically, so POST cannot be used to find real codes`, async () => {
+    // WHY: the GET hides which codes exist. If the POST tells them apart, anyone
+    // guessing user codes just asks the POST instead.
+    let time = 0;
+    const { handlers } = setup({ now: () => time });
+
+    const expired = await startFlow(handlers);
+    time = 901_000;
+    const approved = await startFlow(handlers);
+    const denied = await startFlow(handlers);
+    const consumed = await startFlow(handlers);
+    const decide = async (userCode: string, decision: string) =>
+      handlers.approval(
+        post(`https://api.test/link`, {
+          user_code: userCode,
+          approved: decision
+        })
+      );
+    await decide(approved.user_code, `true`);
+    await decide(denied.user_code, `false`);
+    await decide(consumed.user_code, `true`);
+    await handlers.token(poll(consumed.device_code));
+
+    // What the GET says about a code it will not resolve.
+    const hidden = await observed(
+      await handlers.approval(
+        new Request(`https://api.test/link?user_code=BCDF-GHJK`)
+      )
+    );
+    expect(hidden.status).toBe(404);
+
+    const codes = [`BCDF-GHJK`, expired, approved, denied, consumed].map(
+      (code) => (typeof code === `string` ? code : code.user_code)
+    );
+    for (const code of codes) {
+      for (const decision of [`true`, `false`]) {
+        await expect(observed(await decide(code, decision))).resolves.toEqual(
+          hidden
+        );
+      }
+    }
+  });
+
+  const malformed: [string, string, string][] = [
+    [`truncated JSON`, `application/json`, `{"user_code":`],
+    [`an empty JSON body`, `application/json`, ``],
+    [`a JSON array`, `application/json`, `["device_code"]`],
+    [`a JSON string`, `application/json`, `"device_code"`],
+    [`JSON null`, `application/json`, `null`],
+    [`a nested JSON value`, `application/json`, `{"client_id":{"a":1}}`],
+    [`a multipart body`, `multipart/form-data; boundary=x`, `--x--`],
+    [`a plain-text body`, `text/plain`, `user_code=BCDF-GHJK`]
+  ];
+
+  it.each(malformed)(
+    `answers %s with invalid_request on every endpoint instead of crashing or guessing`,
+    async (_label, contentType, body) => {
+      // WHY: a thrown parse error is an unexplained 500 from the host, and a
+      // body read as the wrong type issues or decides grants from garbage.
+      const { handlers } = setup();
+      for (const [handler, url] of [
+        [handlers.authorize, `https://api.test/device/authorize`],
+        [handlers.token, `https://api.test/device/token`],
+        [handlers.approval, `https://api.test/link`]
+      ] as const) {
+        const response = await handler(raw(url, contentType, body));
+        expect(response.status).toBe(400);
+        expect(response.headers.get(`cache-control`)).toBe(`no-store`);
+        await expect(response.json()).resolves.toEqual({
+          error: `invalid_request`
+        });
+      }
+    }
+  );
+
+  it(`never reads a wrongly typed approval as consent`, async () => {
+    // WHY: `String(["true"])` is `"true"`. Coercing structured values would
+    // approve a sign-in from a body that never said so.
+    const { handlers } = setup();
+    const grant = await startFlow(handlers);
+
+    const response = await handlers.approval(
+      raw(
+        `https://api.test/link`,
+        `application/json`,
+        JSON.stringify({ user_code: grant.user_code, approved: [`true`] })
+      )
+    );
+    expect(response.status).toBe(400);
+
+    const polled = await handlers.token(poll(grant.device_code));
+    await expect(polled.json()).resolves.toEqual({
+      error: `authorization_pending`
+    });
+  });
+
+  it(`accepts a device that posts no body at all`, async () => {
+    // WHY: `client_id` and `scope` are optional here, so rejecting malformed
+    // bodies must not also reject a minimal device that sends none.
+    const { handlers } = setup();
+    const response = await handlers.authorize(
+      new Request(`https://api.test/device/authorize`, { method: `POST` })
     );
     expect(response.status).toBe(200);
   });

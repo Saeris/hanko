@@ -15,6 +15,7 @@
 
 import { appleAppSiteAssociation, digitalAssetLinks } from "./linking.js";
 import type { HankoServer } from "./server.js";
+import { DEVICE_CODE_GRANT_TYPE } from "./types.js";
 
 /** JSON with a status. Kept local so nothing imports a framework helper. */
 const json = (body: unknown, status = 200): Response =>
@@ -30,33 +31,55 @@ const json = (body: unknown, status = 200): Response =>
   });
 
 /**
+ * Parse a JSON body into string parameters, or `null` when it is not an object of scalars.
+ *
+ * Numbers and booleans are stringified, so `approved: true` reads like its form equivalent. Arrays and objects are refused because stringifying them invents values: `String(["true"])` is `"true"`. A `null` member counts as omitted.
+ */
+const parseJsonParams = (
+  text: string
+): Partial<Record<string, string>> | null => {
+  const body: unknown = JSON.parse(text);
+  if (typeof body !== `object` || body === null || Array.isArray(body)) {
+    return null;
+  }
+
+  const params: Partial<Record<string, string>> = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (value === null) continue;
+    if (typeof value === `object`) return null;
+    params[key] = String(value);
+  }
+  return params;
+};
+
+/**
  * Read parameters from a form body or JSON.
  *
  * RFC 8628 specifies form encoding, but hosts routinely post JSON from their
  * own front end, and rejecting that would be pedantry rather than security.
+ *
+ * Returns `null` for a body that is unreadable, not valid for its content type, or of any other type, so each endpoint answers in its own error shape instead of throwing. An empty non-JSON body is no parameters whatever its type, because a device may send none.
  */
 const readParams = async (
   request: Request
-): Promise<Partial<Record<string, string>>> => {
-  const contentType = request.headers.get(`content-type`) ?? ``;
+): Promise<Partial<Record<string, string>> | null> => {
+  const [mediaType] = (request.headers.get(`content-type`) ?? ``).split(`;`);
+  const type = mediaType.trim().toLowerCase();
 
-  if (contentType.includes(`application/json`)) {
-    const body: unknown = await request.json();
-    if (typeof body !== `object` || body === null) return {};
-    return Object.fromEntries(
-      Object.entries(body).map(([key, value]) => [key, String(value)])
-    );
-  }
+  try {
+    const text = await request.text();
+    if (type === `application/json`) return parseJsonParams(text);
+    if (text === ``) return {};
+    if (type !== `application/x-www-form-urlencoded`) return null;
 
-  // `URLSearchParams` over `request.formData()`: the spec sends
-  // `application/x-www-form-urlencoded`, which this parses exactly, while
-  // `formData()` drags in multipart handling that is both deprecated on the
-  // server and useless here — no field in this protocol is a file.
-  const params: Partial<Record<string, string>> = {};
-  for (const [key, value] of new URLSearchParams(await request.text())) {
-    params[key] = value;
+    // `URLSearchParams` over `request.formData()`: the spec sends
+    // `application/x-www-form-urlencoded`, which this parses exactly, while
+    // `formData()` drags in multipart handling that is both deprecated on the
+    // server and useless here — no field in this protocol is a file.
+    return Object.fromEntries(new URLSearchParams(text));
+  } catch {
+    return null;
   }
-  return params;
 };
 
 /**
@@ -154,6 +177,8 @@ export const createAuthorizationHandler =
 
     const origin = trustForwardedHost ? forwardedOrigin(request) : null;
     const params = await readParams(request);
+    if (params === null) return json({ error: `invalid_request` }, 400);
+
     const grant = await server.requestAuthorization({
       clientId: params.client_id,
       scope: params.scope,
@@ -191,10 +216,15 @@ export const createTokenHandler =
     }
 
     const params = await readParams(request);
-    const deviceCode = params.device_code;
-    if (deviceCode === undefined) {
-      return json({ error: `invalid_request` }, 400);
+    if (params === null) return json({ error: `invalid_request` }, 400);
+
+    // Both checks run before `poll`, which spends an approved grant. An empty value counts as omitted (RFC 6749 §3.2).
+    const { grant_type: grantType, device_code: deviceCode } = params;
+    if (!grantType) return json({ error: `invalid_request` }, 400);
+    if (grantType !== DEVICE_CODE_GRANT_TYPE) {
+      return json({ error: `unsupported_grant_type` }, 400);
     }
+    if (!deviceCode) return json({ error: `invalid_request` }, 400);
 
     const result = await server.poll(deviceCode);
 
@@ -264,8 +294,8 @@ export const createApprovalHandler =
 
     if (request.method === `POST`) {
       const params = await readParams(request);
-      const userCode = params.user_code;
-      if (userCode === undefined) {
+      const userCode = params?.user_code;
+      if (params === null || userCode === undefined) {
         return json({ error: `invalid_request` }, 400);
       }
 
@@ -280,9 +310,10 @@ export const createApprovalHandler =
         ? await server.approve(userCode, subject)
         : await server.deny(userCode);
 
+      // Every refusal is the GET's answer. Passing `result.reason` through would tell a guesser which codes are real.
       return result.ok
         ? json({ ok: true, approved })
-        : json({ error: result.reason ?? `invalid_code` }, 400);
+        : json({ error: `invalid_code` }, 404);
     }
 
     return json({ error: `method_not_allowed` }, 405);

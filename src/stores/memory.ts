@@ -1,10 +1,7 @@
 /**
- * In-memory grant store — development and tests only.
+ * In-memory grant store.
  *
- * State dies with the process and is not shared across instances, so this is
- * wrong for any deployment with more than one worker. It exists so the library
- * is runnable with zero infrastructure; real deployments supply a Redis /
- * Postgres / Durable Object adapter against the same interface.
+ * State lives in one process: it dies with it and is not shared with any other. That suits development, tests, and a single-process deployment where grants should not outlive a restart, such as a device that is its own authorization server. It is wrong for any deployment with more than one instance (including serverless and edge runtimes, which start and discard instances freely), or one that must survive a restart mid-grant. Those supply a Redis / Postgres / Durable Object adapter against the same interface.
  */
 
 import type { DeviceGrant, DeviceGrantStore } from "../types.js";
