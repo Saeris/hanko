@@ -78,22 +78,26 @@ export const sleep = async (
 /** RFC 8628 §3.2: the client MUST use this when the server names no interval. */
 const DEFAULT_INTERVAL_SECONDS = 5;
 
+/** Whether a timer can wait this long. One given zero, a negative or NaN fires at once. */
+const isWaitable = (seconds: number): boolean =>
+  Number.isFinite(seconds) && seconds > 0;
+
 export interface DeviceAuthClientOptions {
   /** Token endpoint URL. */
   tokenUrl: string;
   /** From the authorization response. */
   deviceCode: string;
-  /** Seconds between polls, from the authorization response. Defaults to 5. */
+  /** Seconds between polls, from the authorization response. Defaults to 5. Must be positive. */
   interval?: number;
   /** Seconds until both codes die, from the authorization response. */
   expiresIn: number;
-  /** Sent as `client_id` when the host app tracks clients. */
+  /** Sent as `client_id`. Required by the token endpoint when the authorization request named one, and must be the same. */
   clientId?: string;
   /** Lifecycle observers. */
   hooks?: PollHooks;
   /** Injectable for tests. */
   fetchImpl?: typeof fetch;
-  /** Injectable clock, for tests. */
+  /** Clock, in milliseconds. Defaults to a monotonic one, because this is always a single process and the wall clock of a device can jump. */
   now?: () => number;
   /**
    * Injectable delay, for tests.
@@ -194,9 +198,15 @@ export class DeviceAuthClient {
     clientId,
     hooks = {},
     fetchImpl = fetch,
-    now = (): number => Date.now(),
+    // Offset by `timeOrigin`, so `context.deadline` still reads as a time.
+    now = (): number => performance.timeOrigin + performance.now(),
     sleepImpl = sleep
   }: DeviceAuthClientOptions) {
+    if (!isWaitable(interval)) {
+      throw new RangeError(
+        `interval must be a positive number of seconds, got ${interval}`
+      );
+    }
     this.#tokenUrl = tokenUrl;
     this.#deviceCode = deviceCode;
     this.#clientId = clientId;
@@ -410,9 +420,7 @@ const isDeviceAuthorizationResponse = (
   `expires_in` in body &&
   typeof body.expires_in === `number` &&
   (!(`interval` in body) ||
-    (typeof body.interval === `number` &&
-      Number.isFinite(body.interval) &&
-      body.interval > 0));
+    (typeof body.interval === `number` && isWaitable(body.interval)));
 
 /** Convenience: start a flow against the host's device-authorization endpoint. */
 export const requestDeviceAuthorization = async ({

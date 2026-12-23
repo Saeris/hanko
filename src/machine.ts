@@ -184,7 +184,7 @@ const POLL_TRANSITIONS: {
 export interface PollContext {
   /** Current wait between polls, in seconds. */
   intervalSeconds: number;
-  /** Epoch ms after which the flow is over regardless of the server. */
+  /** When the flow is over regardless of the server, in ms on the client's own clock. Close to epoch time by default, but not adjusted when the wall clock is. */
   deadline: number;
   /** Polls attempted. Useful for UI ("still waiting…") and diagnostics. */
   attempts: number;

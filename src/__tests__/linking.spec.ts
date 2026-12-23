@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, expectTypeOf, it, vi } from "vite-plus/test";
 import {
   appleAppSiteAssociation,
   buildAppSchemeUrl,
@@ -9,6 +9,7 @@ import {
   parseApprovalLink,
   pwaLaunchHandler
 } from "../linking.js";
+import type { LinkSource } from "../linking.js";
 
 const CONFIG = {
   origin: `https://example.com`,
@@ -47,6 +48,11 @@ describe(`approval URLs`, () => {
 });
 
 describe(`parseApprovalLink`, () => {
+  it(`only names sources it can tell apart`, () => {
+    // WHY: a universal link is an ordinary https URL, so nothing in it says whether the OS opened an app or a browser. Offering a third source had hosts writing a branch that never ran. Checked by `vp check`, since types are gone at runtime.
+    expectTypeOf<LinkSource>().toEqualTypeOf<`custom-scheme` | `web`>();
+  });
+
   it(`reads a code from a web link`, () => {
     expect(
       parseApprovalLink(`https://example.com/link?user_code=WDJB-MJHT`)

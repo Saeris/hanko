@@ -20,11 +20,9 @@
 
 /** Where an inbound approval link came from. */
 export type LinkSource =
-  /** A Universal Link / App Link that opened the native app. */
-  | `app-link`
   /** A custom scheme (`myapp://`). Only reached when explicitly used. */
   | `custom-scheme`
-  /** An ordinary web navigation — the app was not installed, or this is a PWA. */
+  /** An `https:` link. Universal Links and App Links look the same as ordinary ones, so whether an app or a browser opened it is something only the code that received it knows. */
   | `web`;
 
 export interface ParsedApprovalLink {
@@ -92,8 +90,7 @@ export const buildAppSchemeUrl = (
  *
  * One entry point for every route into the approval screen: an Expo
  * `Linking.getInitialURL()`, a PWA `launchQueue` target, or `location.href`.
- * Returning the `source` lets a host tell "the OS routed this to us" from "the
- * user is on the web page", which changes what the UI should offer.
+ * The `source` tells a deliberate custom-scheme link from an `https:` one.
  */
 /**
  * Read a code out of a path-style link (`/link/WDJB-MJHT`).

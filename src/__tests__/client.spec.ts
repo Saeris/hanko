@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
+  DeviceAuthClient,
   pollUntilAuthorized,
   requestDeviceAuthorization,
   sleep,
@@ -375,6 +376,38 @@ describe(`pollUntilAuthorized`, () => {
     });
 
     expect(sleeper.delays).toEqual([5000, 10_000]);
+  });
+});
+
+describe(`deviceAuthClient`, () => {
+  it(`keeps waiting when the wall clock jumps`, async () => {
+    // WHY: a Raspberry Pi has no battery-backed clock, so it boots with the wrong time and jumps, often by months, when NTP answers. Timing the deadline by that clock would expire a code that is seconds old, on exactly the hardware this client is for.
+    const wallClock = vi.spyOn(Date, `now`).mockReturnValue(0);
+    const { impl } = stubFetch([
+      { error: `authorization_pending` },
+      { access_token: `tok` }
+    ]);
+
+    const outcome = await pollUntilAuthorized({
+      ...base,
+      fetchImpl: impl,
+      onPending: () => {
+        wallClock.mockReturnValue(1_700_000_000_000);
+      }
+    });
+    wallClock.mockRestore();
+
+    expect(outcome).toMatchObject({ status: `authorized` });
+  });
+
+  it(`refuses an interval that cannot be waited out`, () => {
+    // WHY: a timer treats zero, a negative and NaN alike as "now", so the device would hammer the token endpoint as fast as it answers. `requestDeviceAuthorization` rejects these, but the interval can also be passed directly.
+    for (const interval of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        () => new DeviceAuthClient({ ...base, interval }),
+        `interval: ${interval}`
+      ).toThrow(RangeError);
+    }
   });
 });
 
