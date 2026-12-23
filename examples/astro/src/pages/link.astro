@@ -284,7 +284,7 @@ const subject = authenticate(Astro.request);
     /**
      * Open the camera and start decoding.
      *
-     * The decoder is this library's own — pixels in, string out, no camera and
+     * The decoder is `@saeris/handoku` — pixels in, string out, no camera and
      * no DOM — so acquiring frames is the application's job. `openCamera` does
      * that and `createWorkerScanner` runs the decode elsewhere.
      *
@@ -300,12 +300,12 @@ const subject = authenticate(Astro.request);
      * which the third-party scanner used before silently could not read — its
      * live camera path defaulted to dark-on-light and only its static helper
      * tried both, so the camera ran, the worker span, and nothing ever
-     * decoded. Our decoder attempts both polarities by default, so that
+     * decoded. handoku attempts both polarities by default, so that
      * failure is gone rather than worked around.
      */
     const startCamera = async (): Promise<void> => {
       const [{ createWorkerScanner }, { openCamera }] = await Promise.all([
-        import(`@saeris/hanko/scan`),
+        import(`@saeris/handoku`),
         import(`../lib/camera`)
       ]);
 

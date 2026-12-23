@@ -193,15 +193,13 @@ can be followed across three devices without attaching a debugger to any.
 
 ## The surfaces
 
-| Route            | Device                | What it does                                       |
-| ---------------- | --------------------- | -------------------------------------------------- |
-| `/`              | either                | the map, and whether this URL reaches a phone      |
-| `/tv`            | the screen signing in | shows the code and QR, polls for approval          |
-| `/link`          | your phone            | scans or accepts a code, confirms, approves        |
-| `/signin`        | your phone            | resolves an ATProto handle to a DID                |
-| `/account`       | your phone            | signed-in devices, revoke, sign out                |
-| `/scanner`       | your phone            | the type, the payload, and a link if it is one     |
-| `/scanner-debug` | your phone            | the same, stage by stage, staying open for a shelf |
+| Route      | Device                | What it does                                  |
+| ---------- | --------------------- | --------------------------------------------- |
+| `/`        | either                | the map, and whether this URL reaches a phone |
+| `/tv`      | the screen signing in | shows the code and QR, polls for approval     |
+| `/link`    | your phone            | scans or accepts a code, confirms, approves   |
+| `/signin`  | your phone            | resolves an ATProto handle to a DID           |
+| `/account` | your phone            | signed-in devices, revoke, sign out           |
 
 `/tv` is inline CSS and dependency-free JavaScript, so it costs nothing on
 modest hardware.
@@ -209,22 +207,6 @@ modest hardware.
 The phone surfaces carry a bottom nav bar; `/tv` does not, since it has no
 pointer or keyboard to operate one. Signing in there sends the device to
 `/account` after a moment, standing in for the content a real one would show.
-
-## Scanning things that are not QR codes
-
-Both scanner routes read QR **and** the EAN/UPC family — the barcodes on
-product packaging, which includes Japanese JAN codes, books and magazines,
-since all of those are EAN-13 underneath.
-
-`src/workers/decoder.ts` runs both decoders and shows how they compose. The
-order is deliberate: QR carries Reed-Solomon correction so a wrong read is
-essentially impossible, while a linear barcode has only a check digit, one in
-ten of which passes by chance. Asking the safer one first means a frame holding
-a QR never reaches the riskier one.
-
-`/scanner-debug` keeps running after a decode rather than stopping, so a shelf
-can be worked through without reloading, and counts distinct readings so
-scanning the same label repeatedly does not look like progress.
 
 ## What this demo takes shortcuts on
 
@@ -254,11 +236,7 @@ scanning the same label repeatedly does not look like progress.
 - **Sessions live in memory**, so they die with the process and are not shared
   between instances. Revocation is genuinely enforced, but only within one
   server; put them in the same store as the grants for anything real.
-- **The QR scanner uses [`qr-scanner`][qr-scanner]**, not the native
-  `BarcodeDetector` — that API is a WICG incubation Safari has never shipped,
-  so on an iPhone it decodes nothing. `qr-scanner` is ~6 kB gzipped, falls back
-  to its own worker where no native detector exists, and is imported
-  dynamically so only a page that opens a camera pays for it.
+- **The QR scanner is [`@saeris/handoku`][handoku]**, not the native `BarcodeDetector` — that API is a WICG incubation Safari has never shipped, so on an iPhone it decodes nothing. handoku decodes in a worker and is imported dynamically, so only a page that opens a camera pays for it.
 
 [portless]: https://github.com/vercel-labs/portless
-[qr-scanner]: https://github.com/nimiq/qr-scanner
+[handoku]: https://github.com/Saeris/handoku

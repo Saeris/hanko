@@ -1,7 +1,7 @@
 /**
  * Turning a camera into greyscale frames.
  *
- * The scanner in `@saeris/hanko/scan` is a pure decoder: pixels in, string
+ * The decoder in `@saeris/handoku` is pure: pixels in, string
  * out. Acquiring those pixels — permissions, track constraints, the draw loop
  * — belongs to the application, and this is the smallest thing that does it.
  */
@@ -64,7 +64,7 @@ export const openCamera = async (
       context.drawImage(video, 0, 0, w, h);
       const { data } = context.getImageData(0, 0, w, h);
 
-      // Rec. 601 luma, matching the library's own `toGray`. Done here rather
+      // Rec. 601 luma, matching handoku's `toGray`. Done here rather
       // than by shipping RGBA to the worker because it quarters the bytes
       // transferred per frame.
       const grey = new Uint8ClampedArray(w * h);

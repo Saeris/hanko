@@ -60,27 +60,6 @@
         "default": "./dist/approve/index.mjs"
       }
     },
-    "./scan": {
-      "import": {
-        "development": "./src/scan/index.ts",
-        "types": "./dist/scan/index.d.mts",
-        "default": "./dist/scan/index.mjs"
-      }
-    },
-    "./scan/linear": {
-      "import": {
-        "development": "./src/scan/linear/index.ts",
-        "types": "./dist/scan/linear/index.d.mts",
-        "default": "./dist/scan/linear/index.mjs"
-      }
-    },
-    "./scan/worker": {
-      "import": {
-        "development": "./src/scan/worker.ts",
-        "types": "./dist/scan/worker.d.mts",
-        "default": "./dist/scan/worker.mjs"
-      }
-    },
     "./handlers": {
       "import": {
         "development": "./src/handlers.ts",
@@ -109,14 +88,9 @@
     "registry": "https://registry.npmjs.org"
   },
   "scripts": {
-    "bench": "node bench/decode.mjs",
-    "bench:corpus": "node bench/corpus.mjs",
-    "bench:barcodes": "node bench/barcodes.mjs",
     "build": "vp pack",
     "check": "vp check",
     "ci": "vp pack && vp check && vp test",
-    "corpus": "node scripts/fetch-corpus.mjs",
-    "corpus:barcodes": "node scripts/fetch-barcodes.mjs",
     "demo": "vp pack && yarn workspace @saeris/hanko-example-astro run dev",
     "demo:share": "vp pack && yarn workspace @saeris/hanko-example-astro run share",
     "format": "vp check --fix",

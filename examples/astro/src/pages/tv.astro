@@ -39,14 +39,14 @@ const qr =
         //
         // This is an INVERTED symbol, which is a real constraint on readers,
         // not a contrast problem: at 10.2:1 these two are more than
-        // distinguishable enough. jsQR binarizes assuming dark modules on a
-        // light ground, so under its camera default (`dontInvert`) this
-        // decodes as nothing at all. The approving page sets
-        // `setInversionMode('both')`, and Apple's detector tries both, so the
-        // two readers that matter here handle it.
+        // distinguishable enough. A decoder that binarizes assuming dark
+        // modules on a light ground reads it as nothing at all. The approving
+        // page's decoder, `@saeris/handoku`, tries both polarities by default,
+        // and so does Apple's detector, so the two readers that matter here
+        // handle it.
         //
         // Keep the two in step: rendering inverted is only safe while the
-        // scanner is configured for it.
+        // scanner reads both polarities.
         color: `#f0b429`,
         background: `#160c1e`
       });
