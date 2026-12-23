@@ -32,14 +32,19 @@ export default defineConfig({
       // https://tsdown.dev/options/dependencies#deps-resolvedepsubpath
       resolveDepSubpath: true
     },
+    // Read from the exports map, so an entry point cannot be exported without
+    // being built. The condition is named after this package, not
+    // `development`, because `src` is not published: Vite and webpack turn
+    // `development` on by themselves, and a consumer's dev server would then
+    // resolve to files that are not in the tarball.
     entry: [
-      manifest.exports["."].import.development,
-      manifest.exports["./qr"].import.development,
-      manifest.exports["./client"].import.development,
-      manifest.exports["./approve"].import.development,
-      manifest.exports["./handlers"].import.development,
-      manifest.exports["./stores/memory"].import.development,
-      manifest.exports["./stores/kv"].import.development
+      manifest.exports["."].import["@saeris/hanko-source"],
+      manifest.exports["./qr"].import["@saeris/hanko-source"],
+      manifest.exports["./client"].import["@saeris/hanko-source"],
+      manifest.exports["./approve"].import["@saeris/hanko-source"],
+      manifest.exports["./handlers"].import["@saeris/hanko-source"],
+      manifest.exports["./stores/memory"].import["@saeris/hanko-source"],
+      manifest.exports["./stores/kv"].import["@saeris/hanko-source"]
     ],
     clean: true,
     format: [`esm`],

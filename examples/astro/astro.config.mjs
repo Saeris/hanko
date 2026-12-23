@@ -2,6 +2,34 @@
 import { defineConfig } from "astro/config";
 import node from "@astrojs/node";
 import vercel from "@astrojs/vercel";
+import { defaultClientConditions, defaultServerConditions } from "vite";
+
+/**
+ * Resolve `@saeris/hanko` to its source while the dev server runs, so an edit to the library shows up without a `vp pack`. `astro build` is left on `dist`, so building the demo exercises what gets published.
+ *
+ * Per environment rather than a top-level `resolve.conditions`, because setting conditions replaces Vite's defaults and the client's defaults differ from the server's.
+ *
+ * @returns {import("vite").Plugin}
+ */
+const hankoSource = () => ({
+  name: "hanko-source",
+  apply: "serve",
+  configEnvironment(name, environment) {
+    const consumer =
+      environment.consumer ?? (name === "client" ? "client" : "server");
+
+    return {
+      resolve: {
+        conditions: [
+          "@saeris/hanko-source",
+          ...(consumer === "client"
+            ? defaultClientConditions
+            : defaultServerConditions)
+        ]
+      }
+    };
+  }
+});
 
 export default defineConfig({
   // Server-rendered: every endpoint here touches grant state, and a
@@ -32,6 +60,7 @@ export default defineConfig({
     checkOrigin: false
   },
   vite: {
+    plugins: [hankoSource()],
     server: {
       // Portless serves at https://hanko.local; Vite's HMR client has to be
       // told the public origin or it tries to reach the dev server directly
