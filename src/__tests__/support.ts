@@ -1,5 +1,5 @@
 import { createHankoServer } from "../server.js";
-import type { HankoServerOptions } from "../server.js";
+import type { HankoServerOptions, ParserFor } from "../server.js";
 import { KvDeviceGrantStore } from "../stores/kv.js";
 import type { KeyValueAdapter } from "../stores/kv.js";
 import { MemoryDeviceGrantStore } from "../stores/memory.js";
@@ -30,10 +30,45 @@ export const fakeKv = (): KeyValueAdapter & { store: Map<string, string> } => {
   };
 };
 
-/** Every bundled store. Contract and race tests run against each, because the guarantee belongs to the interface. */
+/** Reads an unset field back as `null`, the way a nullable SQL column does. */
+class NullingStore implements DeviceGrantStore {
+  readonly #inner = new KvDeviceGrantStore({ kv: fakeKv() });
+
+  static #nulled(grant: DeviceGrant | null): DeviceGrant | null {
+    if (grant === null) return null;
+    const unset = {
+      clientId: null,
+      scope: null,
+      subject: null,
+      data: null,
+      lastPolledAt: null
+    };
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the point of this store: a row does not match the type its adapter claims
+    return { ...unset, ...grant } as unknown as DeviceGrant;
+  }
+
+  async create(grant: DeviceGrant): Promise<boolean> {
+    return this.#inner.create(grant);
+  }
+
+  async findByDeviceCode(deviceCode: string): Promise<DeviceGrant | null> {
+    return NullingStore.#nulled(await this.#inner.findByDeviceCode(deviceCode));
+  }
+
+  async findByUserCode(userCode: string): Promise<DeviceGrant | null> {
+    return NullingStore.#nulled(await this.#inner.findByUserCode(userCode));
+  }
+
+  async update(grant: DeviceGrant, expected: GrantStatus): Promise<boolean> {
+    return this.#inner.update(grant, expected);
+  }
+}
+
+/** Every bundled store, and one that behaves like a database adapter. Contract and race tests run against each, because the guarantee belongs to the interface. */
 export const STORES: [string, () => DeviceGrantStore][] = [
   [`memory`, () => new MemoryDeviceGrantStore()],
-  [`key-value`, () => new KvDeviceGrantStore({ kv: fakeKv() })]
+  [`key-value`, () => new KvDeviceGrantStore({ kv: fakeKv() })],
+  [`SQL-style`, () => new NullingStore()]
 ];
 
 /**
@@ -96,11 +131,12 @@ export const setupServer = <T = unknown>(
 ) => {
   const clock = createClock();
   const store = new MemoryDeviceGrantStore();
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a generic wrapper cannot prove that a parser comes with `T`; each test that names a type passes one
   const server = createHankoServer<T>({
     store,
     verificationUri: `https://example.com/link`,
     now: clock.now,
     ...options
-  });
+  } as HankoServerOptions<T> & ParserFor<T>);
   return { clock, store, server };
 };

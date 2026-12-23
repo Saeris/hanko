@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { InvalidApprovalError } from "../server.js";
+import {
+  HankoServer,
+  InvalidApprovalError,
+  createHankoServer
+} from "../server.js";
+import { MemoryDeviceGrantStore } from "../stores/memory.js";
 import type { GrantHooks } from "../hooks.js";
 import { normalizeUserCode } from "../codes.js";
 import {
@@ -413,6 +418,236 @@ describe(`approval data`, () => {
   });
 });
 
+describe.each(STORES)(`approval data: %s store`, (_name, createStore) => {
+  /** Accepts exactly what `accepts` does, and remembers what it was shown. */
+  const start = async (accepts: (value: unknown) => boolean) => {
+    const seen: unknown[] = [];
+    const { server } = setup({
+      store: createStore(),
+      now: () => Date.now(),
+      parseApproval: (value) => {
+        seen.push(structuredClone(value));
+        if (!accepts(value)) throw new TypeError(`refused`);
+        return value;
+      }
+    });
+    const res = await server.requestAuthorization();
+    return { server, res, seen };
+  };
+
+  it(`refuses at approval whatever would be refused at the poll`, async () => {
+    // WHY: a store that writes JSON turns a Date into a string. The parser used to see the Date first, so the phone said "approved" and then the device was told its code had expired.
+    const { server, res } = await start((value) => value instanceof Date);
+
+    await expect(
+      server.approve(res.user_code, { subject: `a`, data: new Date(0) })
+    ).rejects.toBeInstanceOf(InvalidApprovalError);
+    await expect(server.lookup(res.user_code)).resolves.not.toBeNull();
+  });
+
+  it(`shows the parser the same value both times, whatever the store does to it`, async () => {
+    // WHY: anything the two runs see differently is an approval that can be accepted and then lost.
+    const cases: [unknown, unknown][] = [
+      [new Date(0), `1970-01-01T00:00:00.000Z`],
+      [{ venue: `taproom`, table: undefined }, { venue: `taproom` }],
+      [[undefined], [null]],
+      // No data at all, however the caller or the store spells it.
+      [undefined, undefined],
+      [null, undefined]
+    ];
+    for (const [data, expected] of cases) {
+      const { server, res, seen } = await start(() => true);
+      await server.approve(res.user_code, { subject: `a`, data });
+      const result = await server.poll(res.device_code);
+
+      expect(seen).toStrictEqual([expected, expected]);
+      expect(result).toMatchObject({ status: `approved`, data: expected });
+    }
+  });
+
+  it(`delivers what was approved, not what the object became later`, async () => {
+    // WHY: only the value at approval was validated and agreed to. Hosts reuse objects, hooks get the record, and a parser may tidy its input in place.
+    const { server } = setup({
+      store: createStore(),
+      now: () => Date.now(),
+      hooks: {
+        onApproved: (_subject, grant) => {
+          Object.assign(grant.data as object, { venue: `hook` });
+        }
+      },
+      parseApproval: (value) => {
+        const copy = { ...(value as object) };
+        Object.assign(value as object, { venue: `parser` });
+        return copy;
+      }
+    });
+    const res = await server.requestAuthorization();
+    const data = { venue: `taproom` };
+    await server.approve(res.user_code, { subject: `a`, data });
+    data.venue = `caller`;
+
+    await expect(server.poll(res.device_code)).resolves.toMatchObject({
+      data: { venue: `taproom` }
+    });
+  });
+
+  it(`refuses data that has no JSON form, and leaves the code usable`, async () => {
+    // WHY: this is the host's mistake in one field, and it used to surface as a TypeError from inside whichever store happened to serialize.
+    const { server, res } = await start(() => true);
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+
+    for (const data of [1n, cyclic, () => {}, Symbol(`venue`)]) {
+      await expect(
+        server.approve(res.user_code, { subject: `a`, data })
+      ).rejects.toBeInstanceOf(InvalidApprovalError);
+    }
+    await expect(
+      server.approve(res.user_code, { subject: `a` })
+    ).resolves.toEqual({ ok: true });
+  });
+});
+
+describe(`asynchronous parseApproval`, () => {
+  it(`refuses what the parser rejects, without spending the code`, async () => {
+    // WHY: schema libraries have async parsers, and hosts look venues up. An unawaited rejection approved the refused data and then ended the process as an unhandled rejection.
+    const { server } = setup({
+      parseApproval: async (value) => {
+        await Promise.resolve();
+        return parseApproval(value);
+      }
+    });
+    const res = await server.requestAuthorization();
+
+    await expect(
+      server.approve(res.user_code, { subject: `a`, data: { venue: 7 } })
+    ).rejects.toMatchObject({
+      name: `InvalidApprovalError`,
+      cause: new TypeError(`venue is required`)
+    });
+    await expect(
+      server.approve(res.user_code, {
+        subject: `a`,
+        data: { venue: `taproom` }
+      })
+    ).resolves.toEqual({ ok: true });
+
+    const result = await server.poll(res.device_code);
+    // As above, `venue` without a cast is part of the assertion: the type is what the promise resolves to.
+    expect(result.status === `approved` && result.data.venue).toBe(`TAPROOM`);
+  });
+
+  it(`reports a rejection at the poll like a refusal`, async () => {
+    const onInvalid = vi.fn<NonNullable<GrantHooks[`onInvalid`]>>();
+    let accepts = true;
+    const { server } = setup({
+      hooks: { onInvalid },
+      parseApproval: async () => {
+        await Promise.resolve();
+        if (!accepts) throw new TypeError(`changed`);
+      }
+    });
+    const res = await server.requestAuthorization();
+    await server.approve(res.user_code, { subject: `a` });
+    accepts = false;
+
+    await expect(server.poll(res.device_code)).resolves.toMatchObject({
+      status: `expired`
+    });
+    expect(onInvalid).toHaveBeenCalledOnce();
+  });
+});
+
+describe(`data type without a parser`, () => {
+  it(`has to be backed by a parser that produces it`, () => {
+    // WHY: naming a type is not validating one. This compiled, and handed a payload nobody had checked to code that trusted its type. The assertions here are the compiler's.
+    const store = new MemoryDeviceGrantStore();
+    // @ts-expect-error -- claims a type with nothing to check it
+    createHankoServer<{ venue: string }>({ store });
+    // @ts-expect-error -- the same, through the class
+    const claimed = new HankoServer<{ venue: string }>({ store });
+
+    const untyped: HankoServer = createHankoServer({ store });
+    const inferred: HankoServer<{ venue: string }> = createHankoServer({
+      store,
+      parseApproval
+    });
+    const awaited = new HankoServer<{ venue: string }>({
+      store,
+      parseApproval: async (value) => parseApproval(value)
+    });
+    expect([claimed, untyped, inferred, awaited]).toHaveLength(4);
+  });
+});
+
+describe(`subject`, () => {
+  it(`refuses an approval by nobody, and leaves the code usable`, async () => {
+    // WHY: the device is signed in as whoever this names. An empty one is a session that belongs to no one, or to whichever account a host's lookup returns for "". A bare string is how 0.2 took the subject, and an untyped caller that was not updated would otherwise approve with none.
+    const { server } = setup();
+    const res = await server.requestAuthorization();
+
+    for (const decision of [
+      { subject: `` },
+      { subject: undefined },
+      { subject: null },
+      { subject: 7 },
+      `did:plc:x`,
+      undefined
+    ]) {
+      await expect(
+        // @ts-expect-error -- what a JavaScript caller can write
+        server.approve(res.user_code, decision),
+        `${JSON.stringify(decision)} as the decision`
+      ).rejects.toBeInstanceOf(TypeError);
+    }
+    await expect(server.lookup(res.user_code)).resolves.not.toBeNull();
+  });
+
+  it(`never delivers a stored approval that names nobody`, async () => {
+    // WHY: only another writer to the store can cause this, and signing the device in as "" would hide it.
+    const { server, store } = setup();
+    const res = await server.requestAuthorization();
+    const record = store.findByDeviceCode(res.device_code)!;
+    store.update({ ...record, status: `approved` }, `pending`);
+
+    await expect(server.poll(res.device_code)).rejects.toThrow(/subject/u);
+  });
+});
+
+describe(`user code configuration`, () => {
+  it(`refuses an alphabet no typed code could match, before any code is shown`, () => {
+    // WHY: the first sign of it would otherwise be a stranger's grant answering to a lone dash.
+    for (const alphabet of [`→←↑↓`, `abcdef`, `AABC`, `A`]) {
+      expect(
+        () => setup({ userCode: { alphabet } }),
+        `alphabet: ${alphabet}`
+      ).toThrow(RangeError);
+    }
+  });
+
+  it(`never matches a code with nothing in it`, async () => {
+    // WHY: whatever a store holds under the empty code, "no code" must not find it. Approving it would sign in a device nobody named.
+    const { server, store } = setup();
+    store.create({
+      device_code: `dev-1`,
+      user_code: ``,
+      display_code: `→→→→`,
+      status: `pending`,
+      expiresAt: 4_000_000_000_000,
+      interval: 5
+    });
+
+    for (const code of [``, `-`, ` - `]) {
+      await expect(server.lookup(code)).resolves.toBeNull();
+      await expect(server.approve(code, { subject: `a` })).resolves.toEqual({
+        ok: false,
+        reason: `not_found`
+      });
+      await expect(server.deny(code)).resolves.toMatchObject({ ok: false });
+    }
+  });
+});
+
 describe(`client binding`, () => {
   it(`refuses another client's poll and leaves the approval for the right one`, async () => {
     // WHY: RFC 6749 §5.2 gives `invalid_grant` for a grant issued to another client. If the refusal also spent the grant, any holder of a leaked device code could cancel the real sign-in.
@@ -658,6 +893,27 @@ describe.each(STORES)(`races: %s store`, (_name, createStore) => {
     await expect(polling).resolves.toMatchObject({
       status: `approved`,
       subject: `a`
+    });
+  });
+
+  it(`keeps a slow_down that a slower poll did not know about`, async () => {
+    // WHY: the held poll read the old interval. Writing it back would let a device that polls in overlapping bursts keep its pace forever.
+    const { store, server } = race();
+    const res = await server.requestAuthorization();
+
+    const held = store.holdNextUpdate();
+    const slow = server.poll(res.device_code);
+    await held.reached;
+    await server.poll(res.device_code);
+    await expect(server.poll(res.device_code)).resolves.toMatchObject({
+      interval: 10
+    });
+    held.release();
+    await slow;
+
+    await expect(server.poll(res.device_code)).resolves.toMatchObject({
+      status: `slow_down`,
+      interval: 15
     });
   });
 

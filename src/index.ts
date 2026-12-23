@@ -19,6 +19,7 @@ export type {
   Approval,
   ApproveResult,
   HankoServerOptions,
+  ParserFor,
   PendingGrant,
   PollResult
 } from "./server.js";

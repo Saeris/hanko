@@ -55,7 +55,7 @@ export const randomIndex = (size: number): number => {
 export interface UserCodeOptions {
   /** Significant characters, excluding any separator. Spec example uses 8. */
   length?: number;
-  /** Character set to draw from. Defaults to {@link BASE20_ALPHABET}. */
+  /** Character set to draw from. Defaults to {@link BASE20_ALPHABET}. Only A-Z and 0-9, each at most once, because typed codes are reduced to those before they are compared. */
   alphabet?: string;
   /**
    * Inserted every `groupSize` characters purely for legibility.
@@ -67,21 +67,44 @@ export interface UserCodeOptions {
 }
 
 /**
+ * Refuse options whose codes would be guessable or could not be matched.
+ *
+ * The server runs this when it is constructed, so a bad alphabet fails at startup rather than on a screen.
+ */
+export const checkUserCodeOptions = ({
+  length = 8,
+  alphabet = BASE20_ALPHABET
+}: UserCodeOptions = {}): void => {
+  if (!Number.isInteger(length) || length < 1) {
+    throw new RangeError(`user code length must be a whole number >= 1`);
+  }
+  if (alphabet.length < 2) {
+    throw new RangeError(`alphabet needs >= 2 characters`);
+  }
+  // Anything normalization drops or changes is a character no typed code can contain. A code made only of those would be stored as the empty string.
+  // oxlint-disable-next-line no-use-before-define -- declared next to the rule it implements, further down
+  if (normalizeUserCode(alphabet) !== alphabet) {
+    throw new RangeError(`alphabet may only contain A-Z and 0-9`);
+  }
+  if (new Set(alphabet).size !== alphabet.length) {
+    throw new RangeError(`alphabet repeats a character`);
+  }
+};
+
+/**
  * Generate a user-facing code, formatted for display.
  *
  * Defaults follow the spec's worked example: 8 base-20 characters shown as
  * `WDJB-MJHT`.
  */
-export const generateUserCode = ({
-  length = 8,
-  alphabet = BASE20_ALPHABET,
-  separator = `-`,
-  groupSize = 4
-}: UserCodeOptions = {}): string => {
-  if (length < 1) throw new RangeError(`user code length must be >= 1`);
-  if (alphabet.length < 2) {
-    throw new RangeError(`alphabet needs >= 2 characters`);
-  }
+export const generateUserCode = (options: UserCodeOptions = {}): string => {
+  checkUserCodeOptions(options);
+  const {
+    length = 8,
+    alphabet = BASE20_ALPHABET,
+    separator = `-`,
+    groupSize = 4
+  } = options;
 
   let code = ``;
   for (let i = 0; i < length; i++) {

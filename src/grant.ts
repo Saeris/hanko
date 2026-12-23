@@ -41,8 +41,8 @@ export class Grant {
     this.#clientId = grant.clientId ?? undefined;
     this.#scope = grant.scope ?? undefined;
     this.#state = grant.status;
-    this.#subject = grant.subject;
-    this.#data = grant.data;
+    this.#subject = grant.subject ?? undefined;
+    this.#data = grant.data ?? undefined;
     this.#interval = grant.interval;
     this.#lastPolledAt = grant.lastPolledAt ?? undefined;
   }
@@ -90,7 +90,7 @@ export class Grant {
    *
    * Deliberately not a plain field: reading it in any other state is a caller
    * bug, and returning `undefined` silently would let it be handed to a session
-   * factory as an empty subject.
+   * factory as an empty subject. A stored approval without one is refused for the same reason: `approve` never writes that, so something else did.
    */
   get subject(): string {
     if (this.#state !== `approved` && this.#state !== `consumed`) {
@@ -98,7 +98,10 @@ export class Grant {
         `subject is not available while the grant is ${this.#state}`
       );
     }
-    return this.#subject ?? ``;
+    if (!this.#subject) {
+      throw new Error(`the stored grant is ${this.#state} but has no subject`);
+    }
+    return this.#subject;
   }
 
   /** What was approved, unvalidated: the server runs `parseApproval` on it before it goes anywhere. Readable when {@link subject} is. */

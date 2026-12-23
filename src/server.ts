@@ -18,6 +18,7 @@
  */
 
 import {
+  checkUserCodeOptions,
   generateDeviceCode,
   generateUserCode,
   normalizeUserCode
@@ -60,11 +61,11 @@ export interface HankoServerOptions<T = unknown> {
   /** Shape of the user code. See {@link UserCodeOptions}. */
   userCode?: UserCodeOptions;
   /**
-   * Validate and type what an approval carries. Return the value, or throw. A schema library's `parse` fits as is.
+   * Validate and type what an approval carries. Return the value, or throw. May be async. A schema library's `parse` fits as is.
    *
-   * Runs on the `data` given to `approve`, including when there is none, and again on the stored value when the device collects it. Both runs see the original value, so a parser may transform. Without one, `data` is passed through as `unknown`.
+   * Runs on the `data` given to `approve`, including when there is none, and again on the stored value when the device collects it. Both runs see the same value, which is the JSON form of what `approve` was given: a `Date` arrives as a string, and `null` as `undefined`. A parser may transform, since its result is not what gets stored. Without one, `data` is passed through as `unknown`.
    */
-  parseApproval?: (value: unknown) => T;
+  parseApproval?: (value: unknown) => T | Promise<T>;
   /**
    * Clock, in epoch milliseconds. Defaults to `Date.now`, because deadlines in a shared store are compared by several machines and only wall time means the same thing on all of them.
    *
@@ -80,6 +81,15 @@ export interface HankoServerOptions<T = unknown> {
    */
   hooks?: GrantHooks;
 }
+
+/**
+ * Makes `parseApproval` required once a type is named for the data, as in `createHankoServer<Venue>(…)`. Nothing else could make the data match it.
+ *
+ * Kept out of {@link HankoServerOptions} so that `T` is still inferred from the parser there.
+ */
+export type ParserFor<T> = unknown extends T
+  ? unknown
+  : { parseApproval: unknown };
 
 /** What the device collects: who approved, what they approved, and which client it was for. */
 export interface Approval<T = unknown> {
@@ -134,14 +144,28 @@ export type ApproveResult =
       reason: `not_found` | `expired` | `already_resolved`;
     };
 
-/** `parseApproval` refused the data given to `approve`. The parser's own error is the `cause`. */
+/** `parseApproval` refused the data given to `approve`, or it has no JSON form. The original error is the `cause`. */
 export class InvalidApprovalError extends Error {
   override readonly name = `InvalidApprovalError`;
 
   constructor(cause: unknown) {
-    super(`the approval data was refused by parseApproval`, { cause });
+    super(`the approval data is not valid`, { cause });
   }
 }
+
+/**
+ * What a store hands back for `data`, whichever store it is: JSON values, and `undefined` for none.
+ *
+ * Fixed here rather than left to each store, because the parser has to accept at the poll whatever it accepted at approval. Throws for what has no JSON form.
+ */
+const toStored = (data: unknown): unknown => {
+  if (data === undefined) return undefined;
+  // `stringify` answers `undefined` for a function or a symbol, which `parse` then refuses.
+  const text = JSON.stringify(data);
+  const stored: unknown = JSON.parse(text);
+  // A nullable column cannot tell these apart, so nobody gets to.
+  return stored ?? undefined;
+};
 
 /** Why a decision was refused, from the state that refused it. */
 const reasonFor = (state: GrantState): `expired` | `already_resolved` =>
@@ -167,7 +191,7 @@ export class HankoServer<T = unknown> {
   readonly #expiresInSeconds: number;
   readonly #intervalSeconds: number;
   readonly #userCodeOptions: UserCodeOptions | undefined;
-  readonly #parseApproval: (value: unknown) => T;
+  readonly #parseApproval: (value: unknown) => T | Promise<T>;
   readonly #now: () => number;
   readonly #hooks: GrantHooks;
 
@@ -183,7 +207,8 @@ export class HankoServer<T = unknown> {
     parseApproval = (value): T => value as T,
     now = (): number => Date.now(),
     hooks = {}
-  }: HankoServerOptions<T>) {
+  }: HankoServerOptions<T> & ParserFor<NoInfer<T>>) {
+    checkUserCodeOptions(userCode);
     this.#store = store;
     this.#verificationUri = verificationUri;
     this.#buildVerificationUriComplete = buildVerificationUriComplete;
@@ -251,6 +276,8 @@ export class HankoServer<T = unknown> {
 
   async #loadByUserCode(input: string): Promise<Grant | null> {
     const userCode = normalizeUserCode(input);
+    // No code at all. Not a question for the store, which could hold a grant under it.
+    if (userCode === ``) return null;
     return this.#load(async () => this.#store.findByUserCode(userCode));
   }
 
@@ -325,6 +352,8 @@ export class HankoServer<T = unknown> {
    * permanently raises this grant's interval by 5s, per §3.5. The increase is
    * additive and sticky — NOT exponential backoff, which the spec reserves for
    * connection timeouts.
+   *
+   * Pacing is advice to a well-behaved client, not a limit on a hostile one. Polls that arrive at the same moment all read the same last poll, so each may be answered `pending`; what is guaranteed is that they cannot lower the interval between them. No decision rests on it.
    *
    * An `approved` result is delivered once. The grant is spent by the time this resolves, so whatever you do with the approval cannot be retried by polling again.
    */
@@ -401,7 +430,7 @@ export class HankoServer<T = unknown> {
   async #redeem(grant: Grant): Promise<PollResult<T> | typeof LOST> {
     let data: T;
     try {
-      data = this.#parseApproval(grant.data);
+      data = await this.#parseApproval(grant.data);
     } catch (error) {
       // Reported to the device as expiry, because the remedy is the same: start over with a new code. The reason goes to `onInvalid`.
       return (await this.#commit(grant, { type: `INVALIDATE`, error }))
@@ -440,21 +469,34 @@ export class HankoServer<T = unknown> {
    *
    * `subject` is who approved and `data` what they approved. Both are opaque to hanko and come back on the poll. Take `subject` from your session, never from the request.
    *
+   * `data` has to be JSON-serializable, and is reduced to its JSON form here, before it is parsed or stored. So the device gets what was approved even if the object changes later, and gets the same from every store.
+   *
    * A check of your own, such as whether the phone is near the device or the device is one you registered, goes before this call: once it returns, the device can collect. RFC 10027 §6.1.1 and §6.1.7 describe both, and its §6.2.1.5 says to always deploy one like them with this grant.
    *
-   * @throws {InvalidApprovalError} when `parseApproval` refuses `data`. The code stays usable.
+   * @throws {InvalidApprovalError} when `parseApproval` refuses `data`, or it cannot be written as JSON. The code stays usable.
+   * @throws {TypeError} when `subject` is not a non-empty string. The code stays usable.
    */
   async approve(
     input: string,
     { subject, data }: { subject: string; data?: unknown }
   ): Promise<ApproveResult> {
+    // For callers without TypeScript. `approve(code, "did:…")`, the shape before 0.4, arrives here with no subject at all.
+    if (typeof subject !== `string` || subject === ``) {
+      throw new TypeError(
+        `subject must be a non-empty string: approve(code, { subject, data })`
+      );
+    }
+
+    let stored: unknown;
     try {
-      this.#parseApproval(data);
+      stored = toStored(data);
+      // A copy of its own, so that a parser which edits its input does not edit what is stored.
+      await this.#parseApproval(structuredClone(stored));
     } catch (error) {
       throw new InvalidApprovalError(error);
     }
     // The original goes in the store rather than the parsed value, so that the poll parses what this did. A parser that turns "3" into 3 would refuse its own output.
-    return this.#decide(input, { type: `APPROVE`, subject, data });
+    return this.#decide(input, { type: `APPROVE`, subject, data: stored });
   }
 
   /** Record denial, so the device can stop polling and say why. */
@@ -493,5 +535,5 @@ export class HankoServer<T = unknown> {
  * `new`, and it keeps existing call sites working.
  */
 export const createHankoServer = <T = unknown>(
-  options: HankoServerOptions<T>
+  options: HankoServerOptions<T> & ParserFor<NoInfer<T>>
 ): HankoServer<T> => new HankoServer<T>(options);
