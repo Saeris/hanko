@@ -45,15 +45,16 @@ sequenceDiagram
     API-->>TV: access_token
 ```
 
-Three entry points, one per device in the flow. No UI components for any of
+Three entry points, one per device in the flow, and one for drawing the QR. No UI components for any of
 them — state and lifecycle hooks instead, so React, Vue, Svelte, Solid, Angular
 and React Native each bind it with their own conventions.
 
 | Entry                         | Runs on                | Gives you                                  |
 | ----------------------------- | ---------------------- | ------------------------------------------ |
 | `@saeris/hanko` + `/handlers` | your API               | grant lifecycle, `Request`→`Response` glue |
-| `@saeris/hanko/client`        | the device signing in  | poll loop, QR rendering                    |
-| `@saeris/hanko/approve`       | the device granting it | QR payloads, confirmation challenges       |
+| `@saeris/hanko/client`        | the device signing in  | poll loop                                  |
+| `@saeris/hanko/qr`            | whatever draws the QR  | the link as an SVG                         |
+| `@saeris/hanko/approve`       | the device granting it | approval state, link parsing, challenges   |
 
 ## 📷 Reading codes
 
@@ -187,6 +188,10 @@ export const { authorize, token, approval } = createHandlers({
 
 `authorize` and `token` are for the device, `approval` is for the phone. Each takes a `Request` and returns a `Response`, so mount them wherever your framework keeps its routes.
 
+An error thrown by a function you pass in is not caught. It rejects the handler, and your framework answers for it. For `authenticate`, `rateLimit`, `describeClient` and `approvalData` that costs nothing but the request, because nothing has been decided yet. **`createSession` is different: the approval is already spent when it runs.** If it throws, the device's next poll says the code expired and the user has to start again, so keep it to work that is unlikely to fail, and retry inside it.
+
+A device page that can be reloaded should not start a new sign-in each time. Keep the `device_code` where only that device can present it, and ask `hanko.peek(deviceCode)`, which returns the state, the code to show and the time left without collecting anything. It is for the device's own side: never answer the approver from it.
+
 ### Approving more than an identity
 
 `subject` says who approved. When the device also needs to know _what_ they approved — which venue it belongs to, which profile it should load — send that as `data`, and give the server a parser for it. The parser sets the type everywhere the data comes out, and a schema library's `parse` fits as it is:
@@ -209,7 +214,9 @@ const result = await hanko.poll(deviceCode);
 if (result.status === "approved") result.data.venueId; // string
 ```
 
-Data the parser refuses throws `InvalidApprovalError` and leaves the code usable. It has to survive JSON if your store writes JSON. With the handlers, build it in `approvalData({ request, subject, params })`, and check there that `subject` may grant what they picked.
+Data the parser refuses throws `InvalidApprovalError` and leaves the code usable. The parser may be async. It runs again when the device polls, so it should give the same answer for the same value.
+
+The data has to be JSON-serializable. `approve` reduces it to its JSON form before anything else, so the parser sees what the device will get, whichever store you use: a `Date` is already a string, and `null` counts as no data. With the handlers, build it in `approvalData({ request, subject, params })`, and check there that `subject` may grant what they picked.
 
 ### When the device is the server
 
@@ -244,11 +251,63 @@ const signIn = async () => {
 };
 ```
 
-- **Poll; do not read the store.** `poll` spends the approval as it hands it over, validates the data, and reports a denial or an expiry too. Several codes can be pending at once, and each is followed by its own `device_code`.
+- **Poll; do not read the store.** `poll` validates the data, and reports a denial or an expiry too. Several codes can be pending at once, and each is followed by its own `device_code`.
+- **Save what you collect before anything else.** `poll` spends the approval as it hands it over, before your device has written it down. If saving fails, the approval is gone and polling again says the code expired. Write it to disk first, then act on it, and when the write fails, say so on the screen and start again with a new code.
+- **When one of several screens is paired, `deny` the rest.** If the device shows a code in several places, or replaced one that is still live, the others stay approvable until they expire, and a second approval would overwrite the first.
 - **Address:** if it is only known later, leave `verificationUri` off the server and pass it to `requestAuthorization({ verificationUri })`.
 - **What the approval page should say:** there is no third-party client to describe, so describe the device. Use a stable name that is also printed on its screen, such as "Taproom sign 2", and say what approving changes: "This sign will show the menu for The Copper Still". A name the user can check against the thing in front of them is worth more than a product name.
-- **Limiting still applies.** Anyone on the network can reach the page. If your routes call `lookup`, `approve` and `deny` themselves, instead of going through the approval handler, limiting them is yours to do.
+- **Write your own routes.** The approval handler needs a signed-in user, and answers in a fixed shape. Here nobody is signed in: being on the network and reading the code off the screen is the whole check. The sketch below calls the core instead.
+- **Limiting still applies, and is yours to do.** Anyone on the network can reach the page. There is no signed-in user to count per, so count per client address, and put a cap on all of them together, since one machine can hold many addresses. Ten attempts a minute per address and sixty overall leave plenty of room for people and none for guessing.
 - **Plain HTTP is readable** by anyone on the same network, session cookies and codes included. RFC 8628 requires TLS for the device's requests. In-process ones never cross the network, but the phone's do, so do not send anything over them that you would mind a stranger in the building having.
+
+The routes, over the core:
+
+```ts
+// `address` comes from the socket. A header would let the caller pick it.
+const handleLink = async (
+  request: Request,
+  address: string
+): Promise<Response> => {
+  if (!perAddress.allow(address) || !overall.allow("all")) {
+    return new Response("Too many attempts. Wait a minute.", { status: 429 });
+  }
+
+  if (request.method === "GET") {
+    const code = new URL(request.url).searchParams.get("user_code") ?? "";
+    const pending = await hanko.lookup(code);
+    // The page shows `pending.userCode` to compare with the screen, and a form for the venue.
+    return pending
+      ? html(approvalPage(pending))
+      : html(codeEntryPage(), { status: 404 });
+  }
+
+  // The device's own address, as configured. Another site must not be able to post here.
+  if (request.headers.get("origin") !== deviceOrigin) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  const form = await request.formData();
+  const code = String(form.get("user_code") ?? "");
+  if (form.get("approved") !== "true") {
+    await hanko.deny(code);
+    return html(donePage("Nothing was changed."));
+  }
+  try {
+    const result = await hanko.approve(code, {
+      // Nobody signed in, so say where it came from. It must not be empty.
+      subject: `lan:${address}`,
+      data: { venueId: form.get("venue_id") }
+    });
+    return result.ok
+      ? html(donePage("The sign is updating."))
+      : html(codeEntryPage(), { status: 404 });
+  } catch (error) {
+    if (!(error instanceof InvalidApprovalError)) throw error;
+    return html(codeEntryPage("Pick a venue."), { status: 400 });
+  }
+};
+```
+
+`html`, the pages, `deviceOrigin` and the two limiters are yours. Send `Content-Security-Policy: frame-ancestors 'none'` with the pages.
 
 ### Behind a proxy or a tunnel
 
@@ -266,7 +325,7 @@ const authorize = createAuthorizationHandler({
 });
 ```
 
-`forwardedOrigin` reads `X-Forwarded-Host` and `X-Forwarded-Proto`. Anyone can send those, so only use it when every request passes through a proxy that overwrites them. Otherwise a stranger chooses where your QR leads.
+`forwardedOrigin` reads `X-Forwarded-Host` and `X-Forwarded-Proto`. Anyone can send those, so only use it when every request passes through a proxy that overwrites them. Otherwise a stranger chooses where your QR leads. A proxy that adds TLS has to send `X-Forwarded-Proto`, because without it the scheme is taken from the request.
 
 ## 💾 Choosing a store
 
@@ -276,7 +335,9 @@ const authorize = createAuthorizationHandler({
 | Several instances, or serverless     | `KvDeviceGrantStore` over Redis or a Durable Object           |
 | You already have a database          | Your own, against `DeviceGrantStore`                          |
 
-The phone and the device write the same grant from different requests, so writes are conditional. `create` returns `false` when either code is taken. `update(grant, expected)` writes only while the stored status is still `expected`, and returns whether it did. In SQL that is `UPDATE … WHERE device_code = $1 AND status = $2`. The check and the write have to be one operation, or one approval can sign in two devices.
+The phone and the device write the same grant from different requests, so writes are conditional. `create` returns `false` when either code is taken. `update(grant, expected)` writes only while the stored status is still `expected`, and returns whether it did. In SQL that is `UPDATE … WHERE device_code = $1 AND status = $2`. The check and the write have to be one operation, or one approval can sign in two devices. Keep the higher `interval` and the later `lastPolledAt` when you write, so that overlapping polls cannot undo a `slow_down`.
+
+Two things are easy to get wrong with a remote service. Reads have to see every confirmed write, so do not read grants from a replica that lags. And the client must not retry a conditional write by itself: when a write is applied but its reply is lost, the retry finds the new value and reports a refusal. An approval is delivered at most once, so a lost reply can cost one, but never repeats it.
 
 **Cloudflare Workers KV is not supported.** It is eventually consistent and has no compare-and-set, so it cannot keep that promise. On Workers, use a Durable Object or D1.
 
@@ -293,10 +354,11 @@ It cannot tell who is looking at the screen. **An attacker can start a sign-in o
 
 What is left for you:
 
-- **Limit attempts.** The approval handler asks for a limiter; count per signed-in user. If you call `lookup`, `approve` or `deny` yourself, limit those too. Limit `/device/authorize` per address as well: it needs no sign-in, and every call stores a grant.
+- **Limit attempts.** The approval handler asks for a limiter; count per signed-in user. This matters more than hiding answers: how long a request takes can still differ a little between a code that just expired and one that never existed. The polling interval is no substitute, since it paces honest devices and polls that arrive together can all get through. If you call `lookup`, `approve` or `deny` yourself, limit those too. Limit `/device/authorize` per address as well: it needs no sign-in, and every call stores a grant.
 - **Show who is asking, and the code.** The approval `GET` returns both. Put the client's name where it will be read, next to a warning to approve only a sign-in they started, and make Deny as easy to find as Approve.
 - **Check where they are, if you can.** RFC 10027 §6.2.1.5 says to always add a mitigation such as proximity, or to allow only devices registered beforehand, and not to use this flow for anything sensitive or high-value. Only you know what "nearby" or "registered" means, so there is no option for it: check in your own route, before calling `approve()` or passing the request to the approval handler.
-- **Check `Origin` on the approval `POST`** if your session is a cookie. Otherwise another site can approve on behalf of a signed-in user.
+- **Protect the approval `POST` against other sites** if your session is a cookie. Compare `Origin` with your own configured origin, or use your framework's CSRF protection. hanko does neither, and without one, another site can approve on behalf of a signed-in user. Do not compare it with `forwardedOrigin`, which the caller can influence. Sign-in and sign-out need the same check.
+- **Forbid framing the approval page**, with `Content-Security-Policy: frame-ancestors 'none'`. Otherwise another site can load it invisibly under a button of its own, and the click lands on Approve. hanko serves no pages, so it cannot send this for you.
 - **Serve it over HTTPS**, and let users [see and revoke](examples/astro/README.md#the-device-list) what they approved.
 
 ## 🔧 Examples
