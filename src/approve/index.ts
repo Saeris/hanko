@@ -71,11 +71,9 @@ export interface ApprovalClientOptions {
    */
   submit: (userCode: string, approved: boolean) => Promise<void>;
   /**
-   * How the user proves they are looking at the requesting screen.
+   * What the user has to do before they can approve.
    *
-   * Defaults to {@link noChallenge} — one tap, what Discord and Steam ship.
-   * For a public screen prefer `codeEntryChallenge` or `tripletChallenge`,
-   * which is what RFC 8628 §5.4 actually asks for.
+   * Defaults to {@link noChallenge} — one tap, what Discord and Steam ship. `codeEntryChallenge` and `tripletChallenge` make them read the code first, which helps when several screens are in view. None of them proves the user can see the screen, and the server never learns the result.
    */
   challenge?: ChallengeStrategy;
   /** Needed only for the in-app scanning path. */

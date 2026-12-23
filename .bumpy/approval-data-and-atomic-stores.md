@@ -22,6 +22,8 @@
 
 **Breaking:** a grant belongs to the client that asked for it. When a device sent `client_id` to the authorization endpoint, it has to send the same one to the token endpoint: a different one is `invalid_grant` and a missing one `invalid_request`, and neither spends the grant. `DeviceAuthClient` sends it when given `clientId`. In the core this is `poll(deviceCode, { clientId })`, which can answer the new `{ status: "invalid" }`; leave `clientId` out to skip the check.
 
+A device that is its own server can follow a grant with `poll(deviceCode)` instead of reading the store. It delivers the approval once, with its data validated, and reports denial and expiry. The README has the whole recipe.
+
 **Breaking:** codes last 10 minutes by default instead of 15. Pass `expiresInSeconds: 900` to keep the old lifetime.
 
 **Breaking:** `Grant` no longer takes or fires hooks. Hooks belong to the server, which fires them after the store has accepted the change. A hook that throws, or an async one that rejects, no longer fails the request: it is passed to the new `onHookError`, or logged. A second new hook, `onInvalid`, reports data that `parseApproval` refused at the poll. `onRejected` now reports refused decisions only, not reads of a grant that had already ended.
