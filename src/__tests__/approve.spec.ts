@@ -14,7 +14,12 @@ import {
 import { parseScannedCode } from "../scanner.js";
 import type { QrScanner } from "../scanner.js";
 
-const GRANT: ResolvedGrant = { userCode: `WDJB-MJHT`, clientId: `taproom-tv` };
+const GRANT: ResolvedGrant = {
+  userCode: `WDJB-MJHT`,
+  clientId: `taproom-tv`,
+  client: { name: `Taproom TV`, uri: `https://tv.example` },
+  expiresInSeconds: 600
+};
 
 const setup = (
   options: Partial<ConstructorParameters<typeof ApprovalClient>[0]> = {}

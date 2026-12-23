@@ -1,11 +1,16 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { createAuthorizationHandler, createHandlers } from "../handlers.js";
-import type { HandlerOptions } from "../handlers.js";
+import {
+  createApprovalHandler,
+  createAuthorizationHandler,
+  createHandlers,
+  forwardedOrigin
+} from "../handlers.js";
+import type { HandlerOptions, RateLimiter } from "../handlers.js";
 import { HankoServer } from "../server.js";
 import type { Approval } from "../server.js";
 import { DEVICE_CODE_GRANT_TYPE } from "../types.js";
 import { KvDeviceGrantStore } from "../stores/kv.js";
-import { fakeKv } from "./support.js";
+import { fakeKv, setupServer } from "./support.js";
 
 const setup = ({
   subject = `did:plc:example`,
@@ -31,6 +36,7 @@ const setup = ({
     server,
     authenticate: () => subject,
     createSession,
+    rateLimit: false,
     ...options
   });
   return { handlers, kv, createSession };
@@ -215,17 +221,6 @@ describe(`edge handlers`, () => {
 
     const polled = await handlers.token(poll(grant.device_code));
     await expect(polled.json()).resolves.toEqual({ error: `access_denied` });
-  });
-
-  it(`honors a rate limiter on the approval endpoint`, async () => {
-    // WHY: RFC 8628 §5.1 REQUIRES rate limiting — the user code is short by
-    // design and not brute-force resistant on its own. hanko cannot implement
-    // it portably, so the seam must at least be wired.
-    const { handlers } = setup({ rateLimit: () => false });
-    const response = await handlers.approval(
-      new Request(`https://api.test/link?user_code=WDJB-MJHT`)
-    );
-    expect(response.status).toBe(429);
   });
 
   it(`marks responses no-store`, async () => {
@@ -540,95 +535,187 @@ describe(`approval data`, () => {
   });
 });
 
-describe(`forwarded origin`, () => {
-  it(`builds the QR target from the host the client actually reached`, async () => {
-    // WHY: the whole reason this exists. Behind a tunnel or a proxy the request
-    // URL carries the INTERNAL host, so a QR built from it points somewhere the
-    // phone cannot reach — and the failure is silent, because the code looks
-    // perfectly valid on screen.
-    const { handlers } = setup();
-    const response = await handlers.authorize(
-      new Request(`https://api.test/device/authorize`, {
-        method: `POST`,
-        headers: {
-          "content-type": `application/x-www-form-urlencoded`,
-          "x-forwarded-host": `abcd-1-2-3-4.ngrok-free.app`,
-          "x-forwarded-proto": `https`
-        },
-        body: new URLSearchParams({})
-      })
-    );
-    const grant = (await response.json()) as {
-      verification_uri: string;
-      verification_uri_complete: string;
-    };
+describe(`rate limiting`, () => {
+  it(`counts every guess against the approver, whatever code they try`, async () => {
+    // WHY: RFC 8628 §5.1 relies on a limit on attempts, because the code is short by design. The limiter used to be handed the code, and keying on it let a guesser start a fresh allowance with every guess.
+    const rateLimit = vi.fn<RateLimiter>(() => false);
+    const { handlers } = setup({ rateLimit });
+    const lookup = new Request(`https://api.test/link?user_code=BCDF-GHJK`);
 
-    expect(grant.verification_uri).toBe(
-      `https://abcd-1-2-3-4.ngrok-free.app/link`
-    );
-    expect(grant.verification_uri_complete).toContain(
-      `https://abcd-1-2-3-4.ngrok-free.app/link?user_code=`
-    );
+    expect((await handlers.approval(lookup)).status).toBe(429);
+    expect((await decide(handlers, `WDJB-MJHT`)).status).toBe(429);
+
+    expect(rateLimit.mock.calls).toEqual([
+      [{ request: lookup, subject: `did:plc:example` }],
+      [{ request: expect.any(Request), subject: `did:plc:example` }]
+    ]);
   });
 
-  it(`takes the first host when proxies chain`, async () => {
-    // WHY: each hop appends, so the list reads client-first. Taking the last
-    // would give the innermost proxy — the one host guaranteed to be private.
-    const { handlers } = setup();
-    const response = await handlers.authorize(
-      new Request(`https://api.test/device/authorize`, {
-        method: `POST`,
-        headers: {
-          "content-type": `application/x-www-form-urlencoded`,
-          "x-forwarded-host": `public.example.com, internal.lan`,
-          "x-forwarded-proto": `https, http`
-        },
-        body: new URLSearchParams({})
-      })
-    );
-    const grant = (await response.json()) as { verification_uri: string };
+  it(`stops a limited caller before the code is looked at`, async () => {
+    // WHY: a decision that went through and then answered 429 would be a limit in name only.
+    const { handlers } = setup({ rateLimit: async () => false });
+    const grant = await startFlow(handlers);
+    await decide(handlers, grant.user_code);
 
-    expect(grant.verification_uri).toBe(`https://public.example.com/link`);
+    const polled = await handlers.token(poll(grant.device_code));
+    await expect(polled.json()).resolves.toEqual({
+      error: `authorization_pending`
+    });
   });
 
-  it(`falls back to the configured URI when no proxy is involved`, async () => {
-    // WHY: a direct request has no forwarded headers, and guessing from the
-    // request URL would break the single-machine case that works today.
+  it(`refuses to start without a decision about limiting`, () => {
+    // WHY: an endpoint with no limit looks exactly like one that has it until someone guesses a code. TypeScript catches the omission, and this catches it for everyone else.
+    const { server } = setupServer();
+    expect(() =>
+      createApprovalHandler({
+        server,
+        authenticate: () => `a`,
+        // @ts-expect-error -- what a JavaScript caller can write
+        rateLimit: undefined
+      })
+    ).toThrow(/rateLimit/u);
+  });
+});
+
+const resolve = async (
+  handlers: ReturnType<typeof createHandlers>,
+  userCode: string
+): Promise<unknown> => {
+  const response = await handlers.approval(
+    new Request(
+      `https://api.test/link?user_code=${encodeURIComponent(userCode)}`
+    )
+  );
+  return response.json();
+};
+
+describe(`describeClient`, () => {
+  it(`tells the approver who is asking, by a name they can recognise`, async () => {
+    // WHY: RFC 8628 §5.4 wants the device described so that an impostor can be noticed. A client id is an identifier, not a description.
+    const { handlers } = setup({
+      describeClient: async (clientId) => ({
+        name: `Name of ${clientId}`,
+        uri: `https://tv.example`,
+        logoUri: `https://tv.example/logo.png`
+      })
+    });
+    const grant = await startFlow(handlers, { client_id: `demo-tv` });
+
+    await expect(resolve(handlers, grant.user_code)).resolves.toMatchObject({
+      client_id: `demo-tv`,
+      client_name: `Name of demo-tv`,
+      client_uri: `https://tv.example`,
+      logo_uri: `https://tv.example/logo.png`
+    });
+  });
+
+  it(`adds nothing for a client it does not know, or a device that named none`, async () => {
+    // WHY: the page has to be able to tell an unknown client from a known one, so there must be no stand-in name.
+    const { handlers } = setup({ describeClient: () => null });
+    const unknown = await startFlow(handlers, { client_id: `mystery` });
+    const anonymous = await startFlow(handlers);
+
+    await expect(resolve(handlers, unknown.user_code)).resolves.toEqual({
+      user_code: unknown.user_code,
+      client_id: `mystery`,
+      expires_in: expect.any(Number)
+    });
+    await expect(resolve(handlers, anonymous.user_code)).resolves.toEqual({
+      user_code: anonymous.user_code,
+      expires_in: expect.any(Number)
+    });
+  });
+});
+
+/** What a device behind a proxy, or an attacker without one, sends. */
+const forwarded = (headers: Record<string, string>): Request =>
+  new Request(`http://internal.lan:4321/device/authorize`, {
+    method: `POST`,
+    headers
+  });
+
+const linkFrom = async (
+  handler: (request: Request) => Promise<Response>,
+  request: Request
+): Promise<{ verification_uri: string; verification_uri_complete: string }> =>
+  (await handler(request)).json() as Promise<{
+    verification_uri: string;
+    verification_uri_complete: string;
+  }>;
+
+describe(`verification link`, () => {
+  it(`cannot be changed by the request`, async () => {
+    // WHY: `x-forwarded-host` is an ordinary header. Trusting it by default let anyone put their own site behind a QR this server vouched for.
     const { handlers } = setup();
-    const response = await handlers.authorize(
-      post(`https://api.test/device/authorize`, {})
+    const grant = await linkFrom(
+      handlers.authorize,
+      forwarded({ "x-forwarded-host": `attacker.example` })
     );
-    const grant = (await response.json()) as { verification_uri: string };
 
     expect(grant.verification_uri).toBe(`https://example.com/link`);
+    expect(grant.verification_uri_complete).toMatch(
+      /^https:\/\/example\.com\/link\?user_code=/u
+    );
   });
 
-  it(`can be turned off for platforms that do not strip the headers`, async () => {
-    // WHY: `x-forwarded-*` is client-settable when nothing upstream overwrites
-    // it. Safe for building a URL the same client will visit, but an operator
-    // may still prefer to pin the origin — so the behavior is opt-out.
-    const kv = fakeKv();
-    const server = new HankoServer({
-      store: new KvDeviceGrantStore({ kv }),
-      verificationUri: `https://pinned.example.com/link`
-    });
+  it(`follows the request when the host opts in`, async () => {
+    // WHY: behind a tunnel or a dev proxy the public address changes with every run. A QR built from a configured one points somewhere the phone cannot reach, and still looks perfectly valid.
+    const { server } = setupServer({ verificationUri: undefined });
     const authorize = createAuthorizationHandler({
       server,
-      trustForwardedHost: false
+      verificationUri: (request) => `${forwardedOrigin(request)}/link`
     });
-
-    const response = await authorize(
-      new Request(`https://api.test/device/authorize`, {
-        method: `POST`,
-        headers: {
-          "content-type": `application/x-www-form-urlencoded`,
-          "x-forwarded-host": `attacker.example`
-        },
-        body: new URLSearchParams({})
+    const grant = await linkFrom(
+      authorize,
+      forwarded({
+        "x-forwarded-host": `abcd.ngrok-free.app`,
+        "x-forwarded-proto": `https`
       })
     );
-    const grant = (await response.json()) as { verification_uri: string };
 
-    expect(grant.verification_uri).toBe(`https://pinned.example.com/link`);
+    expect(grant.verification_uri).toBe(`https://abcd.ngrok-free.app/link`);
+    expect(grant.verification_uri_complete).toContain(
+      `https://abcd.ngrok-free.app/link?user_code=`
+    );
+  });
+
+  it(`reads the public origin, and always returns one a URL can be built on`, () => {
+    // WHY: the result is concatenated into a link. Anything but a bare origin, such as a path or credentials smuggled in the header, would change where that link leads.
+    const cases: [Record<string, string>, string][] = [
+      // Hops append, so the client-facing host comes first.
+      [
+        {
+          "x-forwarded-host": `public.example, internal.lan`,
+          "x-forwarded-proto": `https, http`
+        },
+        `https://public.example`
+      ],
+      [{ "x-forwarded-host": `tunnel.example` }, `https://tunnel.example`],
+      [
+        {
+          "x-forwarded-host": `board.local:8080`,
+          "x-forwarded-proto": `http`
+        },
+        `http://board.local:8080`
+      ],
+      [
+        { "x-forwarded-host": `user@evil.example/path?x=` },
+        `https://evil.example`
+      ],
+      // Nothing usable: the address the request came in on.
+      [{}, `http://internal.lan:4321`],
+      [{ "x-forwarded-host": `` }, `http://internal.lan:4321`],
+      [{ "x-forwarded-host": `not a host` }, `http://internal.lan:4321`],
+      [
+        {
+          "x-forwarded-host": `public.example`,
+          "x-forwarded-proto": `javascript`
+        },
+        `http://internal.lan:4321`
+      ]
+    ];
+    for (const [headers, origin] of cases) {
+      expect(forwardedOrigin(forwarded(headers))).toBe(origin);
+    }
   });
 });

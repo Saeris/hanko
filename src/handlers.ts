@@ -17,6 +17,7 @@ import { appleAppSiteAssociation, digitalAssetLinks } from "./linking.js";
 import { InvalidApprovalError } from "./server.js";
 import type { Approval, ApproveResult, HankoServer } from "./server.js";
 import { DEVICE_CODE_GRANT_TYPE } from "./types.js";
+import type { ClientDescription } from "./types.js";
 
 /** JSON with a status. Kept local so nothing imports a framework helper. */
 const json = (body: unknown, status = 200): Response =>
@@ -86,20 +87,19 @@ const readParams = async (
 };
 
 /**
- * Hook for the rate limiting RFC 8628 §5.1 requires.
+ * Decides whether this approver may try another code. Return `false` to answer 429.
  *
- * hanko deliberately does not implement it: an effective limiter needs the IP,
- * which lives in a platform-specific header (`CF-Connecting-IP`,
- * `x-forwarded-for`), and needs storage this library should not assume. What
- * it can do is make the seam explicit so the requirement is not silently
- * skipped.
+ * RFC 8628 §5.1 counts on attempts being limited, because the code is short enough to guess. hanko does not ship a limiter: a useful one needs storage shared by every instance, which this library should not assume.
  *
- * Return `false` to reject with 429.
+ * Count per `subject`. They are authenticated, so guessing costs them their allowance rather than a header they can change, and a venue whose phones all share one address does not lock itself out. Do not count per code: every guess is a different one, so nobody would ever reach the limit.
+ *
+ * Called once for looking a code up and once for deciding it, so an ordinary approval spends two.
  */
-export type RateLimiter = (
-  request: Request,
-  userCode: string
-) => Promise<boolean> | boolean;
+export type RateLimiter = (context: {
+  request: Request;
+  /** The approver, as returned by `authenticate`. */
+  subject: string;
+}) => Promise<boolean> | boolean;
 
 export interface HandlerOptions<T = unknown> {
   server: HankoServer<T>;
@@ -114,9 +114,19 @@ export interface HandlerOptions<T = unknown> {
    */
   authenticate: (request: Request) => Promise<string | null> | string | null;
   /**
-   * Guard the approval endpoint. Strongly recommended — see {@link RateLimiter}.
+   * Limit attempts at the approval endpoint. See {@link RateLimiter}.
+   *
+   * Required, so that going without is a decision someone can see. Pass `false` when something in front of this endpoint already limits it.
    */
-  rateLimit?: RateLimiter;
+  rateLimit: RateLimiter | false;
+  /**
+   * Describe a client for the approval page, from wherever you keep them: a table, or the client's own metadata document. Return `null` for one you do not know.
+   *
+   * The result is added to the approval `GET` as `client_name`, `client_uri` and `logo_uri`, the names RFC 7591 §2 gives them. When the text comes from the client, it can claim to be anyone, so show the `client_id` next to it.
+   */
+  describeClient?: (
+    clientId: string
+  ) => Promise<ClientDescription | null> | ClientDescription | null;
   /**
    * What this approval carries to the device, as the `data` of `approve`. Called only when the user approves.
    *
@@ -130,65 +140,55 @@ export interface HandlerOptions<T = unknown> {
 }
 
 /**
- * Public origin this request actually arrived on.
+ * Public origin of a request that came through a proxy or tunnel you run.
  *
- * `request.url` is unreliable behind a proxy: it carries the internal host the
- * proxy forwarded to, not the one the client typed. `x-forwarded-host` and
- * `x-forwarded-proto` carry the real ones, and every common proxy sets them —
- * ngrok, Cloudflare, Vercel, nginx.
+ * Behind one, `request.url` carries the internal address. The proxy puts the one the client used in `x-forwarded-host` and `x-forwarded-proto`, and this reads them, falling back to `request.url` when they are missing or unusable.
  *
- * Returns `null` when nothing usable is present, so the caller falls back to
- * its configured value rather than guessing.
- *
- * These headers are CLIENT-CONTROLLABLE when no proxy strips them, so this is
- * only safe for building a URL the same client will visit. Never use it for an
- * authorization decision.
+ * Only use it when every request passes through a proxy that OVERWRITES those headers. Anyone can send them, so without such a proxy the caller picks the origin. Never use the result for an authorization decision.
  */
-const forwardedOrigin = (request: Request): string | null => {
-  const host = request.headers.get(`x-forwarded-host`);
-  if (host === null || host.length === 0) return null;
+export const forwardedOrigin = (request: Request): string => {
+  const fallback = new URL(request.url).origin;
 
   // A comma-separated list when several proxies chained; the first is the
   // original client-facing host. Each hop appends, so taking the last would
   // give the innermost proxy — the one host guaranteed to be private.
-  const [first] = host.split(`,`);
-  const cleaned = first.trim();
-  if (cleaned.length === 0) return null;
+  const first = (header: string): string =>
+    request.headers.get(header)?.split(`,`)[0].trim() ?? ``;
 
-  const proto = request.headers.get(`x-forwarded-proto`)?.split(`,`)[0]?.trim();
-  return `${proto === undefined || proto.length === 0 ? `https` : proto}://${cleaned}`;
+  const host = first(`x-forwarded-host`);
+  const proto = first(`x-forwarded-proto`) || `https`;
+  if (host === `` || !/^https?$/iu.test(proto)) return fallback;
+
+  try {
+    // Through `URL` rather than concatenated, so a path or credentials in the header are dropped.
+    return new URL(`${proto}://${host}`).origin;
+  } catch {
+    return fallback;
+  }
 };
 
 /**
  * The device-authorization endpoint. `POST /device/authorize`.
  *
- * Unauthenticated: the whole point is that the device has no credentials yet.
+ * Unauthenticated: the whole point is that the device has no credentials yet. That also means anyone can fill your store with grants, so limit it per address in front of this handler.
  */
 export const createAuthorizationHandler =
   ({
     server,
-    verificationPath = `/link`,
-    trustForwardedHost = true
+    verificationUri
   }: Pick<HandlerOptions, `server`> & {
-    /** Path of the approval page, appended to the detected origin. */
-    verificationPath?: string;
     /**
-     * Derive the verification URI from the request's forwarded headers.
+     * The approval page's URL, when it is only known per request. Defaults to the server's configured `verificationUri`, which no request can change.
      *
-     * On by default because it is what makes one deployment work across a
-     * preview URL, a custom domain, and a tunnel without a redeploy. Set false
-     * to always use the configured `verificationUri` — worth doing if your
-     * platform does not strip client-sent `x-forwarded-*` headers and you would
-     * rather pin the origin than trust them.
+     * For a dev stack or a deployment behind a proxy you control: `(request) => \`\${forwardedOrigin(request)}/link\``. Read {@link forwardedOrigin} first.
      */
-    trustForwardedHost?: boolean;
+    verificationUri?: (request: Request) => string;
   }) =>
   async (request: Request): Promise<Response> => {
     if (request.method !== `POST`) {
       return json({ error: `method_not_allowed` }, 405);
     }
 
-    const origin = trustForwardedHost ? forwardedOrigin(request) : null;
     const params = await readParams(request);
     if (params === null) return json({ error: `invalid_request` }, 400);
 
@@ -196,8 +196,7 @@ export const createAuthorizationHandler =
       clientId: params.client_id,
       scope: params.scope,
       // Undefined falls through to the server's configured value.
-      verificationUri:
-        origin === null ? undefined : `${origin}${verificationPath}`
+      verificationUri: verificationUri?.(request)
     });
     return json(grant);
   };
@@ -268,10 +267,24 @@ export const createTokenHandler =
  *
  * Both require an authenticated user: this runs on the phone that is already
  * signed in, and the identity it resolves is what the device inherits.
+ *
+ * If `authenticate` reads a cookie, check the request's `Origin` before calling this. Otherwise another site can have the browser of a signed-in user approve a code for it.
  */
-export const createApprovalHandler =
-  <T>({ server, authenticate, rateLimit, approvalData }: HandlerOptions<T>) =>
-  async (request: Request): Promise<Response> => {
+export const createApprovalHandler = <T>({
+  server,
+  authenticate,
+  rateLimit,
+  describeClient,
+  approvalData
+}: HandlerOptions<T>): ((request: Request) => Promise<Response>) => {
+  // For callers without TypeScript. Checked when the handler is made, so a missing limit fails at startup instead of going unnoticed.
+  if (rateLimit !== false && typeof rateLimit !== `function`) {
+    throw new TypeError(
+      `rateLimit is required: pass a limiter, or false to go without one`
+    );
+  }
+
+  return async (request) => {
     const subject = await authenticate(request);
     if (subject === null) return json({ error: `unauthorized` }, 401);
 
@@ -279,7 +292,7 @@ export const createApprovalHandler =
       const userCode = new URL(request.url).searchParams.get(`user_code`);
       if (userCode === null) return json({ error: `invalid_request` }, 400);
 
-      if (rateLimit && !(await rateLimit(request, userCode))) {
+      if (rateLimit && !(await rateLimit({ request, subject }))) {
         return json({ error: `slow_down` }, 429);
       }
 
@@ -287,6 +300,11 @@ export const createApprovalHandler =
       // Unknown, decided and expired collapse to one answer: distinguishing
       // them would let an attacker probe which codes are live.
       if (!grant) return json({ error: `invalid_code` }, 404);
+
+      const client =
+        grant.clientId === undefined
+          ? null
+          : await describeClient?.(grant.clientId);
 
       // Returns the code, because RFC 8628 §3.3.1 asks for exactly that:
       //
@@ -303,7 +321,10 @@ export const createApprovalHandler =
         user_code: grant.userCode,
         client_id: grant.clientId,
         scope: grant.scope,
-        expires_in: grant.expiresInSeconds
+        expires_in: grant.expiresInSeconds,
+        client_name: client?.name,
+        client_uri: client?.uri,
+        logo_uri: client?.logoUri
       });
     }
 
@@ -314,7 +335,7 @@ export const createApprovalHandler =
         return json({ error: `invalid_request` }, 400);
       }
 
-      if (rateLimit && !(await rateLimit(request, userCode))) {
+      if (rateLimit && !(await rateLimit({ request, subject }))) {
         return json({ error: `slow_down` }, 429);
       }
 
@@ -342,6 +363,7 @@ export const createApprovalHandler =
 
     return json({ error: `method_not_allowed` }, 405);
   };
+};
 
 /**
  * All three handlers, plus a router for hosts that prefer one entry point.
@@ -353,6 +375,7 @@ export const createApprovalHandler =
 export const createHandlers = <T>(
   options: HandlerOptions<T> & {
     createSession: (approval: Approval<T>) => unknown;
+    verificationUri?: (request: Request) => string;
   }
 ): {
   authorize: (request: Request) => Promise<Response>;

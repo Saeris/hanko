@@ -2,15 +2,18 @@
  * One hanko server, shared by every endpoint.
  *
  * A module-level singleton is correct for a demo on a single Node process and
- * WRONG for the edge deployment this library targets: `MemoryDeviceGrantStore`
+ * WRONG for more than one: `MemoryDeviceGrantStore`
  * dies with the process and is not shared between instances. Swap in
- * `KvDeviceGrantStore` for anything real — that is the whole point of the store
- * interface, and it is a two-line change (see the README's Edge runtimes
- * section).
+ * `KvDeviceGrantStore` over Redis or a Durable Object there, or your own store
+ * — that is the whole point of the store interface.
  */
 
 import { HankoServer } from "@saeris/hanko";
-import type { DeviceAuthorizationResponse } from "@saeris/hanko";
+import type {
+  ClientDescription,
+  DeviceAuthorizationResponse
+} from "@saeris/hanko";
+import { forwardedOrigin } from "@saeris/hanko/handlers";
 import type { AstroCookies } from "astro";
 import { MemoryDeviceGrantStore } from "@saeris/hanko/stores/memory";
 import { touchSession } from "./sessions.js";
@@ -19,34 +22,27 @@ import { touchSession } from "./sessions.js";
 const GRANT_COOKIE = `hanko_demo_grant`;
 
 /**
- * Fallback origin, used only when a request carries no forwarded headers.
+ * The approval page, at the address this request came in on.
  *
- * The real origin is derived PER REQUEST from `x-forwarded-host` — see
- * `createAuthorizationHandler`. That is what lets the same running server serve
- * a correct QR on localhost, through a tunnel, and behind a LAN hostname
- * without a restart or an environment variable.
+ * What lets the same running server show a correct QR on localhost, through a tunnel, and behind a LAN hostname, without a restart or an environment variable. It believes `x-forwarded-host`, which is only sound because the demo always sits behind something that sets it: Portless, ngrok, or Vercel. A deployment with one known origin should configure `verificationUri` on the server instead, where no request can change it.
  */
-export const FALLBACK_ORIGIN =
-  process.env.HANKO_ORIGIN ?? `http://localhost:4321`;
+export const approvalPageFor = (request: Request): string =>
+  `${forwardedOrigin(request)}/link`;
+
+/** The clients this server knows. A real one reads them from a database, or from the metadata document an atproto client id points at. */
+const CLIENTS = new Map<string, ClientDescription>([
+  [`demo-tv`, { name: `Hanko demo TV` }]
+]);
+
+export const describeClient = (clientId: string): ClientDescription | null =>
+  CLIENTS.get(clientId) ?? null;
 
 export const hanko = new HankoServer({
   store: new MemoryDeviceGrantStore(),
-  verificationUri: `${FALLBACK_ORIGIN}/link`,
-  // Short for a demo, so expiry is observable without waiting a quarter hour.
-  // The RFC's own guidance is a window long enough to fetch a second device
-  // and short enough to limit a phished code's value; 15 minutes is the
-  // library default.
+  // Short for a demo, so expiry is observable without waiting out the library's
+  // default of ten minutes.
   expiresInSeconds: 300,
   intervalSeconds: 2,
-  // Four characters, no separator — the Plex shape. Eight is the library
-  // default and what RFC 8628 works through, but its own §5.1 analysis is
-  // "short code plus rate limiting", not "long code alone": at ~17 bits this
-  // is safe because `/api/link` caps attempts, and unsafe without that.
-  //
-  // Four also fits on one line of a TV at any size, and is short enough that
-  // re-typing it to confirm is not a chore — which keeps the §5.4 check
-  // something people actually do rather than click past.
-  userCode: { length: 4, separator: `` },
   hooks: {
     // Visible in the terminal running `astro dev`, so the flow can be followed
     // across three devices without a debugger attached to any of them.
@@ -87,22 +83,6 @@ export const sessionToken = (request: Request): string | undefined => {
   const cookie = request.headers.get(`cookie`) ?? ``;
   const match = new RegExp(`${SESSION_COOKIE}=([^;]+)`, `u`).exec(cookie);
   return match?.[1] === undefined ? undefined : decodeURIComponent(match[1]);
-};
-
-/**
- * Public origin a request actually arrived on.
- *
- * Mirrors what `createAuthorizationHandler` does internally, for the pages that
- * create grants directly rather than through the endpoint. `x-forwarded-host`
- * first, because behind a proxy `Astro.url` carries the internal host the proxy
- * forwarded to, not the one the phone will visit.
- */
-export const originOf = (request: Request, url: URL): string => {
-  const host = request.headers.get(`x-forwarded-host`)?.split(`,`)[0]?.trim();
-  if (host === undefined || host.length === 0) return url.origin;
-
-  const proto = request.headers.get(`x-forwarded-proto`)?.split(`,`)[0]?.trim();
-  return `${proto === undefined || proto.length === 0 ? `https` : proto}://${host}`;
 };
 
 const isGrant = (value: unknown): value is DeviceAuthorizationResponse =>
@@ -205,6 +185,5 @@ export const sameOrigin = (request: Request): boolean => {
   // modern browser sends it on POST, so this is a non-browser client.
   if (origin === null) return true;
 
-  const expected = originOf(request, new URL(request.url));
-  return origin === expected;
+  return origin === forwardedOrigin(request);
 };

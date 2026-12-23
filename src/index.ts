@@ -72,6 +72,7 @@ export type { UserCodeOptions } from "./codes.js";
 
 export { DEVICE_CODE_GRANT_TYPE } from "./types.js";
 export type {
+  ClientDescription,
   DeviceAuthorizationError,
   DeviceAuthorizationResponse,
   DeviceGrant,

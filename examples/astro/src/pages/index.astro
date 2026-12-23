@@ -1,10 +1,10 @@
 ---
+import { forwardedOrigin } from "@saeris/hanko/handlers";
 import Base from "../layouts/Base.astro";
-import { originOf } from "../lib/hanko.js";
 
 // Derived from this request, so it reports the host the browser actually
 // reached rather than whatever the server was configured with at boot.
-const origin = originOf(Astro.request, Astro.url);
+const origin = forwardedOrigin(Astro.request);
 const isLocal = /localhost|127\.0\.0\.1/u.test(origin);
 ---
 

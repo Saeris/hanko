@@ -26,14 +26,24 @@ import {
   type QrScanner
 } from "../scanner.js";
 import { noChallenge, type ChallengeStrategy } from "../challenge.js";
+import type { ClientDescription } from "../types.js";
 
 /** What the approval endpoint tells us about a code. */
 export interface ResolvedGrant {
-  /** The code, as the server has it. Display this for the user to check. */
+  /** The code, exactly as the device shows it. Display this for the user to check. */
   userCode: string;
-  /** Optional detail a host may show: which client is asking, and for what. */
+  /** Which client is asking. */
   clientId?: string;
+  /**
+   * Who that is, from the server's `describeClient`. Show it prominently, with the warning to approve only a request they started themselves.
+   *
+   * When the device is its own server, the client is the device. Show the name printed on its screen, and what approving changes: "Taproom board 2 will show this venue's tap list".
+   */
+  client?: ClientDescription;
+  /** What the client asks for. */
   scope?: string;
+  /** Seconds the user has left to decide. */
+  expiresInSeconds?: number;
 }
 
 export interface ApprovalHooks {
@@ -54,7 +64,11 @@ export interface ApprovalHooks {
 export interface ApprovalClientOptions {
   /** Resolve a code to a grant. Usually `GET /link?user_code=…`. */
   resolve: (userCode: string) => Promise<ResolvedGrant | null>;
-  /** Record the decision. Usually `POST /link`. */
+  /**
+   * Record the decision. Usually `POST /link`.
+   *
+   * Must reject when the server refuses it. `fetch` resolves on a 404 or a 429, so check `response.ok`: resolving here is what tells the user their approval worked.
+   */
   submit: (userCode: string, approved: boolean) => Promise<void>;
   /**
    * How the user proves they are looking at the requesting screen.
@@ -318,3 +332,4 @@ export {
   pwaLaunchHandler
 } from "../linking.js";
 export type { LinkConfig, LinkSource, ParsedApprovalLink } from "../linking.js";
+export type { ClientDescription } from "../types.js";

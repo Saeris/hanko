@@ -1,12 +1,13 @@
 ---
 import { renderDeviceQr } from "@saeris/hanko/qr";
+import { forwardedOrigin } from "@saeris/hanko/handlers";
 import Base from "../layouts/Base.astro";
-import { originOf, resumeOrCreateGrant } from "../lib/hanko.js";
+import { approvalPageFor, resumeOrCreateGrant } from "../lib/hanko.js";
 
 // The origin the browser actually reached. A grant created here is only
 // reachable through the SAME origin — the store is shared, but the QR and the
 // approval page have to agree on a host the phone can resolve.
-const origin = originOf(Astro.request, Astro.url);
+const origin = forwardedOrigin(Astro.request);
 const isLocal = /localhost|127\.0\.0\.1|0\.0\.0\.0/u.test(origin);
 
 // Refuse rather than render an unusable screen. Opening this page on
@@ -27,7 +28,7 @@ const grant = isLocal
     await resumeOrCreateGrant({
       cookies: Astro.cookies,
       clientId: `demo-tv`,
-      verificationUri: `${origin}/link`
+      verificationUri: approvalPageFor(Astro.request)
     });
 
 const qr =

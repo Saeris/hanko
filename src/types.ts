@@ -85,6 +85,14 @@ export interface DeviceGrant {
   lastPolledAt?: number;
 }
 
+/** Who a client is, in terms its user would recognise. */
+export interface ClientDescription {
+  name: string;
+  /** Page about the client. Link it only if it is `https:`. */
+  uri?: string;
+  logoUri?: string;
+}
+
 /**
  * Persistence boundary.
  *

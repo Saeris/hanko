@@ -1,17 +1,18 @@
 import type { APIRoute } from "astro";
 import { createApprovalHandler } from "@saeris/hanko/handlers";
-import { authenticate, hanko, sameOrigin } from "../../lib/hanko.js";
+import {
+  authenticate,
+  describeClient,
+  hanko,
+  sameOrigin
+} from "../../lib/hanko.js";
 import { createRateLimiter } from "../../lib/rate-limit.js";
-
-// Not optional here. The demo uses a 4-character code (~17 bits, like Plex),
-// which is only safe because guessing is capped — RFC 8628 §5.1 moves the
-// entropy budget from the code to this limiter when the code is short.
-const rateLimit = createRateLimiter({ max: 5, windowMs: 60_000 });
 
 const handler = createApprovalHandler({
   server: hanko,
   authenticate,
-  rateLimit
+  describeClient,
+  rateLimit: createRateLimiter()
 });
 
 export const GET: APIRoute = async ({ request }) => handler(request);
