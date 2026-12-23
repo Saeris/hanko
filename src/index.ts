@@ -18,6 +18,7 @@ export {
 export type {
   Approval,
   ApproveResult,
+  GrantSnapshot,
   HankoServerOptions,
   ParserFor,
   PendingGrant,

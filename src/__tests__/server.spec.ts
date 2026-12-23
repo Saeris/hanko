@@ -324,6 +324,89 @@ describe(`lookup`, () => {
   });
 });
 
+describe.each(STORES)(`peek: %s store`, (_name, createStore) => {
+  const start = async (hooks: GrantHooks = {}) => {
+    const clock = createClock(Date.now());
+    const store = new PausableStore(createStore());
+    const { server } = setup({ store, hooks, now: clock.now });
+    const res = await server.requestAuthorization({
+      clientId: `taproom-tv`,
+      scope: `display`
+    });
+    return { clock, store, server, res };
+  };
+
+  it(`shows a device its own grant, and nothing it could sign in with`, async () => {
+    // WHY: this is what a reloaded screen redraws itself from. The exact match keeps the subject, the data and the device code from ever being added to something that ends up in a page.
+    const { clock, server, res } = await start();
+    clock.advanceSeconds(100.5);
+    await server.approve(res.user_code, { subject: `a`, data: 1 });
+
+    await expect(server.peek(res.device_code)).resolves.toEqual({
+      status: `approved`,
+      userCode: res.user_code,
+      clientId: `taproom-tv`,
+      scope: `display`,
+      expiresInSeconds: 500,
+      interval: 5
+    });
+    await expect(server.peek(`totally-made-up`)).resolves.toBeNull();
+    // A user code is what a guesser has. It must not open this.
+    await expect(server.peek(res.user_code)).resolves.toBeNull();
+    await expect(
+      server.peek(normalizeUserCode(res.user_code))
+    ).resolves.toBeNull();
+  });
+
+  it(`leaves the approval for the poll to collect`, async () => {
+    // WHY: an approval is delivered once. If looking spent it, reloading the screen at the wrong moment would lose the sign-in.
+    const { server, res } = await start();
+    await server.approve(res.user_code, { subject: `a` });
+    await server.peek(res.device_code);
+
+    await expect(server.poll(res.device_code)).resolves.toMatchObject({
+      status: `approved`,
+      subject: `a`
+    });
+    await expect(server.peek(res.device_code)).resolves.toMatchObject({
+      status: `consumed`
+    });
+  });
+
+  it(`does not count as a poll`, async () => {
+    // WHY: a reload would otherwise slow the device down for the rest of the flow.
+    const { clock, server, res } = await start();
+    await server.poll(res.device_code);
+    clock.advanceSeconds(4);
+    await server.peek(res.device_code);
+    clock.advanceSeconds(1);
+
+    await expect(server.poll(res.device_code)).resolves.toMatchObject({
+      status: `pending`
+    });
+    await server.poll(res.device_code);
+    // What the device has to wait now, not what it started with.
+    await expect(server.peek(res.device_code)).resolves.toMatchObject({
+      interval: 10
+    });
+  });
+
+  it(`reports an expired grant without recording it`, async () => {
+    // WHY: a read that writes is a side effect in a page render, and would announce the expiry to hooks from a place that cannot handle it.
+    const onExpired = vi.fn<NonNullable<GrantHooks[`onExpired`]>>();
+    const { clock, store, server, res } = await start({ onExpired });
+    const update = vi.spyOn(store, `update`);
+    clock.advanceSeconds(600);
+
+    await expect(server.peek(res.device_code)).resolves.toMatchObject({
+      status: `expired`,
+      expiresInSeconds: 0
+    });
+    expect(update).not.toHaveBeenCalled();
+    expect(onExpired).not.toHaveBeenCalled();
+  });
+});
+
 /** Shaped like a schema library's `parse`: returns the typed value or throws. */
 const parseApproval = (value: unknown): { venue: string } => {
   if (

@@ -136,6 +136,19 @@ export interface PendingGrant {
   expiresInSeconds: number;
 }
 
+/** Where a device's own grant stands. For the device's side only: see `peek`. */
+export interface GrantSnapshot {
+  status: GrantState;
+  /** The code as the device's screen shows it. */
+  userCode: string;
+  clientId?: string;
+  scope?: string;
+  /** Seconds left before both codes die. 0 once they have. */
+  expiresInSeconds: number;
+  /** Seconds the device has to leave between polls, including every `slow_down` so far. */
+  interval: number;
+}
+
 export type ApproveResult =
   | { ok: true }
   | {
@@ -218,6 +231,11 @@ export class HankoServer<T = unknown> {
     this.#parseApproval = parseApproval;
     this.#now = now;
     this.#hooks = hooks;
+  }
+
+  /** The configured approval page, or `undefined` when each request has to bring its own. */
+  get verificationUri(): string | undefined {
+    return this.#verificationUri;
   }
 
   /**
@@ -442,6 +460,33 @@ export class HankoServer<T = unknown> {
     return (await this.#commit(grant, { type: `REDEEM` }))
       ? { status: `approved`, subject, data, clientId, scope }
       : LOST;
+  }
+
+  /**
+   * See where a grant stands without collecting it. `null` for a device code nobody was given.
+   *
+   * For a device that comes back to a sign-in it already started, such as a screen that was reloaded, and has to know whether its code is still worth showing. Asking changes nothing: it is not a poll, so it neither spends an approval nor counts against the interval. Use `poll` to find out what was approved.
+   *
+   * **For the device's own side only.** The device code is the proof that the caller is the device, so never build this into a page for the approver, and never look a grant up by `userCode` to get here. Unlike `lookup`, it tells decided codes from expired ones, which is what a guesser wants to know.
+   */
+  async peek(deviceCode: string): Promise<GrantSnapshot | null> {
+    const record = await this.#store.findByDeviceCode(deviceCode);
+    if (!record) return null;
+
+    const grant = Grant.from(record);
+    const now = this.#now();
+    return {
+      // Reported rather than recorded, so that this never writes. The next poll or lookup settles it and fires the hooks.
+      status:
+        grant.expired(now) && canTransitionGrant(grant.state, `EXPIRE`)
+          ? `expired`
+          : grant.state,
+      userCode: grant.displayCode,
+      clientId: grant.clientId,
+      scope: grant.scope,
+      expiresInSeconds: Math.max(0, Math.ceil((grant.expiresAt - now) / 1000)),
+      interval: grant.interval
+    };
   }
 
   /**
