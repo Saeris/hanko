@@ -5,6 +5,13 @@
  */
 
 import type { DeviceGrant, DeviceGrantStore, GrantStatus } from "../types.js";
+import { keepPacing } from "./pacing.js";
+
+/** Copied both ways, `data` included. A caller holding the stored object could change what was approved without going through `update`. */
+const copy = (grant: DeviceGrant): DeviceGrant => ({
+  ...grant,
+  data: structuredClone(grant.data)
+});
 
 export class MemoryDeviceGrantStore implements DeviceGrantStore {
   /** Keyed by device_code. */
@@ -19,15 +26,14 @@ export class MemoryDeviceGrantStore implements DeviceGrantStore {
     ) {
       return false;
     }
-    this.#byDeviceCode.set(grant.device_code, { ...grant });
+    this.#byDeviceCode.set(grant.device_code, copy(grant));
     this.#userCodeIndex.set(grant.user_code, grant.device_code);
     return true;
   }
 
   findByDeviceCode(deviceCode: string): DeviceGrant | null {
     const grant = this.#byDeviceCode.get(deviceCode);
-    // Copied both ways. A caller holding the stored object could change its status without going through `update`.
-    return grant === undefined ? null : { ...grant };
+    return grant === undefined ? null : copy(grant);
   }
 
   findByUserCode(userCode: string): DeviceGrant | null {
@@ -37,10 +43,9 @@ export class MemoryDeviceGrantStore implements DeviceGrantStore {
 
   /** Atomic without a lock: nothing here awaits, so no other call can run between the comparison and the write. */
   update(grant: DeviceGrant, expected: GrantStatus): boolean {
-    if (this.#byDeviceCode.get(grant.device_code)?.status !== expected) {
-      return false;
-    }
-    this.#byDeviceCode.set(grant.device_code, { ...grant });
+    const stored = this.#byDeviceCode.get(grant.device_code);
+    if (stored?.status !== expected) return false;
+    this.#byDeviceCode.set(grant.device_code, copy(keepPacing(stored, grant)));
     return true;
   }
 

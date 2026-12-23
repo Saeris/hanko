@@ -79,7 +79,7 @@ export interface DeviceGrant {
   scope?: string;
   /** Who approved. Set when status becomes `approved`. */
   subject?: string;
-  /** What they approved, as given to `approve`. Has to survive your store's serialization, which for most means JSON. */
+  /** What they approved, as JSON values only: `approve` reduces it to those before it gets here. A column that reads back as `null` is the same as none. */
   data?: unknown;
   /** Epoch ms of the last poll, for `slow_down` enforcement. */
   lastPolledAt?: number;
@@ -104,7 +104,8 @@ export interface ClientDescription {
  *
  * ```sql
  * INSERT INTO grants (...) VALUES (...) ON CONFLICT DO NOTHING;
- * UPDATE grants SET ... WHERE device_code = $1 AND status = $2;
+ * UPDATE grants SET ..., interval = GREATEST(interval, $3), last_polled_at = GREATEST(last_polled_at, $4)
+ *   WHERE device_code = $1 AND status = $2;
  * ```
  *
  * with the affected row count as the answer. A store that cannot do this, such as Workers KV, cannot back a grant.
@@ -118,7 +119,11 @@ export interface DeviceGrantStore {
   findByUserCode(
     userCode: string
   ): Promise<DeviceGrant | null> | DeviceGrant | null;
-  /** Replace a grant if its stored status is still `expected`. `false` when the status has changed or the grant is gone. */
+  /**
+   * Replace a grant if its stored status is still `expected`. `false` when the status has changed or the grant is gone.
+   *
+   * `interval` and `lastPolledAt` must only ever go up: keep the stored value when it is higher. Polls that overlap each write what they read, and the slower one would otherwise undo a `slow_down`. In SQL, `interval = GREATEST(interval, $3)`. A store that skips this still protects every decision, and only loses pacing.
+   */
   update(grant: DeviceGrant, expected: GrantStatus): Promise<boolean> | boolean;
   /** Drop expired grants. Called before each `create`, so their codes are free again; may be a no-op with TTL stores. */
   prune?(now: number): Promise<void> | void;

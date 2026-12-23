@@ -79,6 +79,25 @@ describe.each(STORES)(`store contract: %s`, (_name, createSyncOrAsync) => {
     });
   });
 
+  it(`never lets a late write shorten the interval or turn back the last poll`, async () => {
+    // WHY: two polls in flight at once each write what they read plus their own change. The slower one would undo the other's `slow_down`, so a device that polls in bursts would never be slowed at all. A decision carries old pacing too.
+    const store = createStore();
+    await store.create(grant());
+    await store.update(grant({ interval: 15, lastPolledAt: 2000 }), `pending`);
+
+    for (const late of [
+      grant({ interval: 10, lastPolledAt: 1000 }),
+      grant({ status: `approved`, subject: `a` })
+    ]) {
+      await expect(store.update(late, `pending`)).resolves.toBe(true);
+      await expect(store.findByDeviceCode(`dev-1`)).resolves.toMatchObject({
+        status: late.status,
+        interval: 15,
+        lastPolledAt: 2000
+      });
+    }
+  });
+
   it(`lets only one of two simultaneous updates move a grant on`, async () => {
     // WHY: two polls redeeming one approval at once would both hand out a session.
     const store = createStore();
@@ -100,14 +119,18 @@ describe.each(STORES)(`store contract: %s`, (_name, createSyncOrAsync) => {
   it(`is unaffected by changes to objects passed in or handed out`, async () => {
     // WHY: a caller that edits a grant it was given would otherwise change the stored status without going through the conditional write.
     const store = createStore();
-    const mine = grant();
+    const venue = { name: `taproom` };
+    const mine = grant({ data: venue });
     await store.create(mine);
     mine.status = `approved`;
+    venue.name = `edited`;
     const found = await store.findByDeviceCode(`dev-1`);
     found!.status = `denied`;
+    Object.assign(found!.data as object, { name: `edited` });
 
     await expect(store.findByDeviceCode(`dev-1`)).resolves.toMatchObject({
-      status: `pending`
+      status: `pending`,
+      data: { name: `taproom` }
     });
   });
 });

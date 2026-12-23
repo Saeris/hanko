@@ -34,6 +34,7 @@
  */
 
 import type { DeviceGrant, DeviceGrantStore, GrantStatus } from "../types.js";
+import { keepPacing } from "./pacing.js";
 
 /** What hanko needs from a key-value service. */
 export interface KeyValueAdapter {
@@ -190,11 +191,13 @@ export class KvDeviceGrantStore implements DeviceGrantStore {
 
   async update(grant: DeviceGrant, expected: GrantStatus): Promise<boolean> {
     const key = this.#deviceKey(grant.device_code);
-    const value = JSON.stringify(grant);
 
     for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
       const raw = await this.#kv.get(key);
-      if (KvDeviceGrantStore.#parse(raw)?.status !== expected) return false;
+      const stored = KvDeviceGrantStore.#parse(raw);
+      if (stored?.status !== expected) return false;
+      // Merged on every attempt, because the write that beat the last one was probably a poll.
+      const value = JSON.stringify(keepPacing(stored, grant));
 
       // Rewrites the TTL on every update, which keeps the key alive exactly as
       // long as the grant's own deadline says — not as long as the last write
