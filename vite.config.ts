@@ -1,4 +1,4 @@
-import { defineConfig } from "vite-plus";
+import { defaultServerConditions, defineConfig } from "vite-plus";
 import { lint, fmt } from "@saeris/configs";
 import manifest from "./package.json" with { type: "json" };
 
@@ -51,6 +51,13 @@ export default defineConfig({
     dts: true,
     outDir: `./dist`
   },
+  // The examples import this package by name. In tests that is its source, so
+  // they do not need a build and cannot pass against a stale one.
+  ssr: {
+    resolve: {
+      conditions: ["@saeris/hanko-source", ...defaultServerConditions]
+    }
+  },
   // ── Testing (Vitest) ────────────────────────────────────────────────
   test: {
     // Vitest v4 compatibility: preserve mock call history.
@@ -60,7 +67,10 @@ export default defineConfig({
     clearMocks: false,
     name: manifest.name,
     globals: true,
-    include: ["src/**/*.{test,spec}.{ts,tsx}"],
+    include: [
+      "src/**/*.{test,spec}.{ts,tsx}",
+      "examples/*/src/**/*.{test,spec}.{ts,tsx}"
+    ],
     exclude: ["**/node_modules/**", "**/dist/**"],
     environment: "node",
     passWithNoTests: true

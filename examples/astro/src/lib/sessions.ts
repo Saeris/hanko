@@ -115,6 +115,11 @@ const notify = (subject: string): void => {
   for (const listener of listeners.get(subject) ?? []) listener();
 };
 
+/** The handle a subject signed in with, or the subject itself once every session of theirs is gone. */
+export const handleFor = (subject: string): string =>
+  [...sessions.values()].find((session) => session.subject === subject)
+    ?.handle ?? subject;
+
 /** Mint a session for a device that just completed the flow. */
 export const createDeviceSession = ({
   subject,

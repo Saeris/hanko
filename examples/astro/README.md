@@ -135,7 +135,7 @@ and may need the URL opened from a QR rather than typed.
 
 1. **Phone:** open `/signin` and find your ATProto handle. It resolves against
    the public API and carries the DID — not the handle — as the identity the
-   other device inherits.
+   other device inherits. The handle is kept only to show who is signed in.
 2. **Second screen:** open `/tv` — a browser tab, a Pi, a Fire Stick. **Use the
    same tunnel URL**, not `localhost`. It shows a code and a QR and polls.
 3. **Phone:** the approval screen opens a camera first. Point it at the QR, or
@@ -148,7 +148,7 @@ and may need the URL opened from a QR rather than typed.
    resolving.
 
 Reloading `/tv` keeps the same code — the grant is bound to that browser, so a
-refresh does not invalidate a code someone is halfway through typing.
+refresh does not invalidate a code someone is halfway through typing. The cookie behind that holds the device code and nothing else. The page asks the server about it with `peek`, which does not collect the approval. A page that looked up a user code from the cookie instead would tell anyone who can write a cookie which codes are live.
 
 ## Why there is no "type the code again" step
 
@@ -209,8 +209,8 @@ pointer or keyboard to operate one. Signing in there stays on that screen and sa
 - **`checkOrigin: false`.** Astro rejects form-encoded POSTs whose `Origin`
   does not match, which is right for browser forms and wrong for the device
   endpoints — a Fire Stick sends no `Origin`, and the RFC requires form
-  encoding. A production app should keep the check on and exempt only the two
-  device routes.
+  encoding. Every route that acts for whoever is signed in checks `Origin` itself instead, through `sameOrigin`: `/api/link`, `/api/sessions`, `/signin` and `/signout`. A production app is safer keeping the check on and exempting only the two device routes, since a new route is then covered without anyone remembering to.
+- **The public address is worked out per request.** `Origin` is compared with `PUBLIC_ORIGIN` when that is set, and otherwise with the address Astro reports. Astro believes a proxy's headers only for the hosts in `security.allowedDomains`, which lists the ones Portless and ngrok use. Behind any other proxy or tunnel, set `PUBLIC_ORIGIN`, or approving answers `invalid_origin`. The link in the QR still follows the forwarded headers, so that one server works on a tunnel and a LAN at once.
 - **Placeholder app IDs** in the association files. Replace them with a real
   `<TEAM_ID>.<BUNDLE_ID>` and Play-signed fingerprint and the same QR opens a
   native app instead of this page — no change to the payload.

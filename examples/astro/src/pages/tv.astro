@@ -2,7 +2,11 @@
 import { renderDeviceQr } from "@saeris/hanko/qr";
 import { forwardedOrigin } from "@saeris/hanko/handlers";
 import Base from "../layouts/Base.astro";
-import { approvalPageFor, resumeOrCreateGrant } from "../lib/hanko.js";
+import {
+  approvalPageFor,
+  publicOrigin,
+  resumeOrCreateGrant
+} from "../lib/hanko.js";
 
 // The token endpoint wants the same one back, so the script below is given it.
 const CLIENT_ID = `demo-tv`;
@@ -31,7 +35,8 @@ const grant = isLocal
     await resumeOrCreateGrant({
       cookies: Astro.cookies,
       clientId: CLIENT_ID,
-      verificationUri: approvalPageFor(Astro.request)
+      verificationUri: approvalPageFor(Astro.request),
+      secure: publicOrigin(Astro.url).startsWith(`https:`)
     });
 
 const qr =
@@ -123,7 +128,10 @@ const typedUrl = grant?.verification_uri.replace(/^https?:\/\//u, ``) ?? ``;
 </Base>
 
 <script>
-  import { DeviceAuthClient } from "@saeris/hanko/client";
+  import {
+    DeviceAuthClient,
+    type AuthorizationOutcome
+  } from "@saeris/hanko/client";
 
   const screen = document.getElementById(`screen`);
   const { deviceCode, interval, expiresIn, clientId } = screen?.dataset ?? {};
@@ -188,17 +196,30 @@ const typedUrl = grant?.verification_uri.replace(/^https?:\/\//u, ``) ?? ``;
 
     // The loop, its pacing, and which errors end it are the library's. What is
     // left here is what this screen says about each outcome.
-    const outcome = await new DeviceAuthClient({
-      tokenUrl: `/api/device/token`,
-      deviceCode,
-      clientId,
-      interval: Number(interval),
-      expiresIn: Number(expiresIn),
-      hooks: {
-        onNetworkError: () => set(`Can't reach the server. Trying again…`),
-        onPending: () => set(`Waiting for approval…`)
+    const signIn = async (): Promise<AuthorizationOutcome> => {
+      try {
+        return await new DeviceAuthClient({
+          tokenUrl: `/api/device/token`,
+          deviceCode,
+          clientId,
+          interval: Number(interval),
+          expiresIn: Number(expiresIn),
+          hooks: {
+            onNetworkError: () => set(`Can't reach the server. Trying again…`),
+            onPending: () => set(`Waiting for approval…`)
+          }
+        }).run();
+      } catch (error) {
+        // The page came without a usable interval or lifetime, which the
+        // client refuses to guess. Nobody can open a console on a TV, so it
+        // has to say so instead of sitting on "Waiting for approval…".
+        return {
+          status: `failed`,
+          error: { code: `bad_page`, description: String(error) }
+        };
       }
-    }).run();
+    };
+    const outcome = await signIn();
 
     switch (outcome.status) {
       case `authorized`: {
@@ -240,11 +261,11 @@ const typedUrl = grant?.verification_uri.replace(/^https?:\/\//u, ``) ?? ``;
         break;
       }
       case `failed`: {
-        // The server refused in a way that asking again will not change. The
+        // Something that asking again will not change. The
         // code is for whoever has to fix it; nobody can attach a debugger to a TV.
         finish(
           `Sign-in failed`,
-          `The server refused this device (${outcome.error.code}).`,
+          `This device could not be signed in (${outcome.error.code}). Reload the page to try again.`,
           `bad`
         );
         break;

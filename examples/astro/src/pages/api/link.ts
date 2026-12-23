@@ -24,7 +24,7 @@ export const GET: APIRoute = async ({ request }) => handler(request);
  * proves it came from your PAGE. Both matter: without this, any site could
  * POST an approval and your cookie would ride along.
  */
-export const POST: APIRoute = async ({ request }) =>
-  sameOrigin(request)
+export const POST: APIRoute = async ({ request, url }) =>
+  sameOrigin(request, url)
     ? handler(request)
     : Response.json({ error: `invalid_origin` }, { status: 403 });

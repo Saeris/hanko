@@ -8,7 +8,7 @@
  * — that is the whole point of the store interface.
  */
 
-import { HankoServer } from "@saeris/hanko";
+import { HankoServer, buildApprovalUrl } from "@saeris/hanko";
 import type {
   ClientDescription,
   DeviceAuthorizationResponse
@@ -16,9 +16,9 @@ import type {
 import { forwardedOrigin } from "@saeris/hanko/handlers";
 import type { AstroCookies } from "astro";
 import { MemoryDeviceGrantStore } from "@saeris/hanko/stores/memory";
-import { touchSession } from "./sessions.js";
+import { handleFor, touchSession } from "./sessions.js";
 
-/** Cookie holding this browser's in-flight grant. */
+/** Cookie holding the device code of this browser's in-flight grant. */
 const GRANT_COOKIE = `hanko_demo_grant`;
 
 /**
@@ -56,6 +56,23 @@ export const hanko = new HankoServer({
 /** Cookie holding this browser's session token. */
 export const SESSION_COOKIE = `hanko_demo_session`;
 
+/** One cookie's value, or `undefined` when it is missing or was not encoded properly. */
+const readCookie = (request: Request, name: string): string | undefined => {
+  const prefix = `${name}=`;
+  const value = (request.headers.get(`cookie`) ?? ``)
+    .split(`;`)
+    .map((pair) => pair.trim())
+    .find((pair) => pair.startsWith(prefix))
+    ?.slice(prefix.length);
+  if (value === undefined) return undefined;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    // Not something this app wrote. The same as not being there.
+    return undefined;
+  }
+};
+
 /**
  * Who is making this request.
  *
@@ -68,44 +85,12 @@ export const SESSION_COOKIE = `hanko_demo_session`;
  * device list and its very next request stops resolving, because the token it
  * presents is no longer there.
  */
-export const authenticate = (request: Request): string | null => {
-  const cookie = request.headers.get(`cookie`) ?? ``;
-  const match = new RegExp(`${SESSION_COOKIE}=([^;]+)`, `u`).exec(cookie);
-  const token = match?.[1];
-  if (token === undefined) return null;
-
-  const session = touchSession(decodeURIComponent(token));
-  return session?.subject ?? null;
-};
+export const authenticate = (request: Request): string | null =>
+  touchSession(readCookie(request, SESSION_COOKIE))?.subject ?? null;
 
 /** This request's session token, for marking which row is "this device". */
-export const sessionToken = (request: Request): string | undefined => {
-  const cookie = request.headers.get(`cookie`) ?? ``;
-  const match = new RegExp(`${SESSION_COOKIE}=([^;]+)`, `u`).exec(cookie);
-  return match?.[1] === undefined ? undefined : decodeURIComponent(match[1]);
-};
-
-const isGrant = (value: unknown): value is DeviceAuthorizationResponse =>
-  typeof value === `object` &&
-  value !== null &&
-  `device_code` in value &&
-  typeof value.device_code === `string` &&
-  `user_code` in value &&
-  typeof value.user_code === `string`;
-
-/** Parse the grant cookie, tolerating anything that is not a grant. */
-const readGrantCookie = (
-  raw: string | undefined
-): DeviceAuthorizationResponse | undefined => {
-  if (raw === undefined) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return isGrant(parsed) ? parsed : undefined;
-  } catch {
-    // Not JSON at all. Treated the same as absent.
-    return undefined;
-  }
-};
+export const sessionToken = (request: Request): string | undefined =>
+  readCookie(request, SESSION_COOKIE);
 
 /**
  * Reuse this browser's grant across reloads, or create one.
@@ -123,34 +108,43 @@ const readGrantCookie = (
 export const resumeOrCreateGrant = async ({
   cookies,
   clientId,
-  verificationUri
+  verificationUri,
+  secure
 }: {
   cookies: AstroCookies;
   clientId: string;
   verificationUri: string;
+  /** Whether the browser reached this page over HTTPS. */
+  secure: boolean;
 }): Promise<DeviceAuthorizationResponse> => {
-  // Validated rather than asserted: a cookie is client-controlled, and a
-  // half-shaped value here would fail deep inside the render instead of at the
-  // boundary. Nothing security-sensitive rests on it — the store is still the
-  // authority on whether the grant is live — but a crash is a worse outcome
-  // than minting a fresh code.
-  const existing = readGrantCookie(cookies.get(GRANT_COOKIE)?.value);
+  // Only the device code, because that is the one thing a stranger cannot guess. The browser can put anything in this cookie, so whatever the page reads from it has to be proof in itself. A user code is not: looking one up here would tell anybody whether a guess was right, with no sign-in and no limit.
+  const deviceCode = cookies.get(GRANT_COOKIE)?.value;
+  const existing = deviceCode ? await hanko.peek(deviceCode) : null;
 
-  if (existing !== undefined) {
-    // Trust the store, not the cookie: the grant may have been approved,
-    // denied, or aged out since this browser last loaded the page.
-    const live = await hanko.lookup(existing.user_code);
-    // The time left, not the time it started with: the screen counts from here.
-    if (live) return { ...existing, expires_in: live.expiresInSeconds };
+  // Only while it is waiting: the grant may have been approved, denied, or aged out since this browser last loaded the page. `peek` and not `poll`, which would collect an approval that the script on this page is about to ask for.
+  if (deviceCode && existing?.status === `pending`) {
+    return {
+      device_code: deviceCode,
+      user_code: existing.userCode,
+      verification_uri: verificationUri,
+      verification_uri_complete: buildApprovalUrl(existing.userCode, {
+        origin: verificationUri
+      }),
+      // The time left, not the time it started with: the screen counts from here.
+      expires_in: existing.expiresInSeconds,
+      interval: existing.interval
+    };
   }
 
   const grant = await hanko.requestAuthorization({ clientId, verificationUri });
-  cookies.set(GRANT_COOKIE, JSON.stringify(grant), {
+  cookies.set(GRANT_COOKIE, grant.device_code, {
     path: `/`,
+    // Whoever holds this collects the approval.
     httpOnly: true,
+    secure,
     sameSite: `lax`,
     // Matches the grant's own lifetime. A cookie outliving its grant would
-    // just mean one wasted lookup, but expiring first would mint a duplicate.
+    // just mean one wasted read, but expiring first would mint a duplicate.
     maxAge: grant.expires_in
   });
   return grant;
@@ -159,12 +153,19 @@ export const resumeOrCreateGrant = async ({
 /**
  * Display name for a subject.
  *
- * The approving page stores the handle in its session cookie, so what reaches
- * `createSession` is already human-readable. Kept as a seam because a real app
- * carries the DID as its subject and resolves the handle for display —
- * handles change, DIDs do not.
+ * The subject is the DID, because handles change hands and DIDs do not. A real app resolves the current handle from it. This one remembers the handle that was typed at sign-in.
  */
-export const subjectHandle = (subject: string): string => subject;
+export const subjectHandle = (subject: string): string => handleFor(subject);
+
+/**
+ * The origin people use to reach this app.
+ *
+ * Set `PUBLIC_ORIGIN` wherever it is known, which is every real deployment. Without it, this is the address Astro says the request came in on, which believes a proxy only for the hosts in `security.allowedDomains`. Either way it is not `forwardedOrigin`, which takes the caller's word and so must not decide anything.
+ */
+export const publicOrigin = (url: URL): string => {
+  const configured = process.env.PUBLIC_ORIGIN;
+  return configured ? new URL(configured).origin : url.origin;
+};
 
 /**
  * Reject a state-changing request that did not come from our own page.
@@ -177,13 +178,14 @@ export const subjectHandle = (subject: string): string => subject;
  * Astro's built-in `checkOrigin` is off for this app, because the RFC 8628
  * device endpoints are machine-to-machine and legitimately send no Origin at
  * all. Turning it off globally to accommodate them removed the protection from
- * the endpoints that DO need it, so it is reapplied here, per route.
+ * the endpoints that DO need it, so it is reapplied here, on every route that
+ * changes something for whoever is signed in.
  */
-export const sameOrigin = (request: Request): boolean => {
+export const sameOrigin = (request: Request, url: URL): boolean => {
   const origin = request.headers.get(`origin`);
   // No Origin header at all: not a browser-initiated cross-site request. Every
   // modern browser sends it on POST, so this is a non-browser client.
   if (origin === null) return true;
 
-  return origin === forwardedOrigin(request);
+  return origin === publicOrigin(url);
 };

@@ -53,11 +53,23 @@ export default defineConfig({
     // no Origin at all, and RFC 8628 REQUIRES form encoding. The check would
     // reject every compliant client.
     //
-    // Acceptable HERE because those endpoints are not state-changing on behalf
-    // of a logged-in user. /api/link IS, and it is protected by the session
-    // check in `authenticate` plus the confirmation challenge — not by Origin.
-    // A production app should keep this on and exempt only the device routes.
-    checkOrigin: false
+    // Acceptable HERE because those endpoints act on behalf of nobody who is
+    // signed in. The routes that do (/api/link, /api/sessions, /signin and
+    // /signout) check Origin themselves, through `sameOrigin` in
+    // `src/lib/hanko.ts`. A new one has to as well.
+    checkOrigin: false,
+    // Proxies whose `X-Forwarded-*` headers are believed, which is what makes
+    // `Astro.url` the address the browser used. The Origin check and the
+    // `Secure` flag on cookies both rest on it. These are what `demo:share` and
+    // Portless put in front of the demo; for anything else, set PUBLIC_ORIGIN.
+    allowedDomains: [
+      { protocol: "https", hostname: "**.ngrok-free.app" },
+      { protocol: "https", hostname: "**.ngrok-free.dev" },
+      { protocol: "https", hostname: "**.ngrok.app" },
+      { protocol: "https", hostname: "**.ngrok.dev" },
+      { protocol: "https", hostname: "**.local" },
+      { protocol: "https", hostname: "**.localhost" }
+    ]
   },
   vite: {
     plugins: [hankoSource()],

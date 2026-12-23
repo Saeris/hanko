@@ -1,12 +1,16 @@
 ---
 import Base from "../layouts/Base.astro";
-import { authenticate } from "../lib/hanko.js";
+import { authenticate, subjectHandle } from "../lib/hanko.js";
 
 // The code arrives three ways, all landing on the same parameter: typed by
 // hand, from a scanned QR (RFC 8628 §3.3.1's `verification_uri_complete`), or
 // from a universal link that opened a native app.
 const prefilled = Astro.url.searchParams.get(`user_code`) ?? ``;
 const subject = authenticate(Astro.request);
+
+// No other site may show this page in a frame. One that could would put it,
+// invisible, under a button the user has a reason to press.
+Astro.response.headers.set(`content-security-policy`, `frame-ancestors 'none'`);
 ---
 
 <Base title="Approve sign-in — hanko" surface="phone">
@@ -107,7 +111,7 @@ const subject = authenticate(Astro.request);
         />
 
         <p class="who">
-          Signed in as <strong>{subject}</strong>
+          Signed in as <strong>{subjectHandle(subject)}</strong>
         </p>
       </section>
     )}
@@ -237,8 +241,11 @@ const subject = authenticate(Astro.request);
             // Falls back to typing rather than back to the camera: a scan that
             // resolved to nothing will keep resolving to nothing, and pointing
             // the camera again is a worse loop than reading the code off.
-            showCodeEntry();
+            //
+            // Reset first: going back to `idle` shows the scanner, and the
+            // camera behind it has already stopped.
             client.reset();
+            showCodeEntry();
           }
         },
         onSettled: (state) => {

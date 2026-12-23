@@ -1,30 +1,35 @@
 ---
 import Base from "../layouts/Base.astro";
-import { SESSION_COOKIE } from "../lib/hanko.js";
+import { SESSION_COOKIE, publicOrigin, sameOrigin } from "../lib/hanko.js";
+import { localPath } from "../lib/local-path.js";
 import { createDeviceSession } from "../lib/sessions.js";
 
 // Where to go once signed in. Carried through so a phone that scanned a QR
 // lands back on the approval screen with its code intact.
-const next = Astro.url.searchParams.get(`next`) ?? `/link`;
+// Anyone can write this link, so only a path on this site is accepted.
+const next = localPath(Astro.url.searchParams.get(`next`));
 
 if (Astro.request.method === `POST`) {
+  // Without this, another site can sign this browser in to an account of its
+  // own choosing, and the next device approved here joins that account.
+  if (!sameOrigin(Astro.request, Astro.url)) {
+    return new Response(`Sign in from this site.`, { status: 403 });
+  }
+
   const form = await Astro.request.formData();
   const did = String(form.get(`did`) ?? ``).trim();
   const handle = String(form.get(`handle`) ?? ``).trim();
 
   if (did.length > 0) {
-    // Handles are mutable aliases; the DID is the identity that outlives them.
-    // The handle is stored only for display — the DID is what a device
-    // actually inherits.
-    const subject = handle.length > 0 ? handle : did;
-
     // This browser gets a real session too, not just a cookie. Otherwise the
     // device list cannot show the phone you are reading it on, and "sign out"
     // on that row would have nothing to revoke — which is exactly the gap that
     // made revoking your own browser do nothing.
     const session = createDeviceSession({
-      subject,
-      handle: subject,
+      // Handles are mutable aliases; the DID is the identity that outlives
+      // them, and it is what a device inherits. The handle is only for display.
+      subject: did,
+      handle: handle.length > 0 ? handle : did,
       clientId: `browser`,
       userAgent: Astro.request.headers.get(`user-agent`)
     });
@@ -33,9 +38,9 @@ if (Astro.request.method === `POST`) {
       path: `/`,
       httpOnly: true,
       sameSite: `lax`,
-      secure: Astro.url.protocol === `https:`
+      secure: publicOrigin(Astro.url).startsWith(`https:`)
     });
-    return Astro.redirect(String(form.get(`next`) ?? `/link`));
+    return Astro.redirect(localPath(String(form.get(`next`) ?? ``)));
   }
 }
 ---
