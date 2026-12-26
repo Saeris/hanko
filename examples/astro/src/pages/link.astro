@@ -310,10 +310,9 @@ Astro.response.headers.set(`content-security-policy`, `frame-ancestors 'none'`);
      * no DOM — so acquiring frames is the application's job. `openCamera` does
      * that and `createWorkerScanner` runs the decode elsewhere.
      *
-     * The worker is not optional. The retry ladder overruns its own time
-     * budget by design, since that budget is checked between rungs rather than
-     * inside them, so a synchronous decode would stall the preview on exactly
-     * the frames someone is lining up.
+     * The worker is what keeps the preview smooth. A hard frame can take the
+     * decoder its whole time budget, and spent on the main thread that would
+     * stall the preview on exactly the frames someone is lining up.
      *
      * Imported dynamically so only a page that opens a camera pays for the
      * decoder. The device screen never does.
@@ -362,7 +361,18 @@ Astro.response.headers.set(`content-security-policy`, `frame-ancestors 'none'`);
           const frame = camera.grab();
 
           if (frame !== null) {
-            const symbol = await scanner.scan(frame);
+            let symbol;
+            try {
+              symbol = await scanner.scan(frame);
+            } catch {
+              // The worker failed or stopped answering. Typing always works,
+              // so fall back to it instead of scanning into a dead worker.
+              if (!stopped) {
+                scanStatus.textContent = `The scanner stopped. Enter the code instead.`;
+                showCodeEntry();
+              }
+              return;
+            }
 
             if (symbol !== null) {
               const link = parseApprovalLink(symbol.value);

@@ -1215,10 +1215,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@saeris/handoku@npm:^0.1.0":
-  version: 0.1.0
-  resolution: "@saeris/handoku@npm:0.1.0"
-  checksum: 10/db061b97222cdd08c06f5decaa9c88b61ce263d987648d76da0b6df3f829a5e3c08609c1609e43254743a4c41b8d71b62194d19fdac415d6aa1fdf1eb3e025ff
+"@saeris/handoku@npm:^0.2.0":
+  version: 0.2.0
+  resolution: "@saeris/handoku@npm:0.2.0"
+  checksum: 10/5deb50eb156621317f8b5bd6ea35b9c901c7bbb09d5edf6e25d3a794e80f830ccadb74f14a1dfa40e3edf70d48fcb474ed039b56105c8e75dcc2fcb122162d38
   languageName: node
   linkType: hard
 
@@ -1228,7 +1228,7 @@ __metadata:
   dependencies:
     "@astrojs/node": "npm:^11.1.0"
     "@astrojs/vercel": "npm:~11.0.8"
-    "@saeris/handoku": "npm:^0.1.0"
+    "@saeris/handoku": "npm:^0.2.0"
     "@saeris/hanko": "link:../.."
     "@types/node": "npm:^25.9.1"
     astro: "npm:~7.2.2"

@@ -5,5 +5,5 @@
  */
 import { serveDecoder } from "@saeris/handoku/worker";
 
-// No time budget: a worker has no preview to block, so the retry ladder may run to exhaustion.
-serveDecoder(self, { timeBudgetMs: 0 });
+// A worker has no preview to block, so it can afford far more than the 120ms default. A second is enough for a hard frame and still lets the next one in.
+serveDecoder(self, { timeBudgetMs: 1000 });

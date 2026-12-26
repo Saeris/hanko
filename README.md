@@ -66,8 +66,8 @@ Give handoku a worker to decode in:
 // decoder.worker.ts
 import { serveDecoder } from "@saeris/handoku/worker";
 
-// No time budget: a worker has no preview to block.
-serveDecoder(self, { timeBudgetMs: 0 });
+// A worker has no preview to block, so give it far more than the 120ms default.
+serveDecoder(self, { timeBudgetMs: 1000 });
 ```
 
 Then adapt it to `QrScanner`. handoku resolves a single symbol or `null`, and takes a greyscale `{ data, width, height }` image:
@@ -93,7 +93,7 @@ const scanner: QrScanner = {
 const client = new ApprovalClient({ scanner, resolve, submit });
 ```
 
-`resolve` and `submit` are your own calls to your API. Call `client.startScanning()`, then `client.scan(frame)` once per camera frame until it returns a code, and `worker.close()` when you are done. Grabbing frames from the camera is your application's job; the [Astro example](examples/astro) has a small helper for it.
+`resolve` and `submit` are your own calls to your API. Call `client.startScanning()`, then `client.scan(frame)` once per camera frame until it returns a code, and `worker.close()` when you are done. A scan rejects if the worker fails or stops answering, so catch that and offer typing the code instead. Grabbing frames from the camera is your application's job; the [Astro example](examples/astro) has a small helper for it.
 
 ## 🏗️ How it works
 
