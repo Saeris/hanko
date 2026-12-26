@@ -14,6 +14,7 @@
     "preview": "astro preview"
   },
   "dependencies": {
+    "@saeris/handoku": "^0.2.0",
     "@saeris/hanko": "link:../..",
     "astro": "~7.2.2",
     "etiket": "^0.12.0"

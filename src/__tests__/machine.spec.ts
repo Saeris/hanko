@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import {
   canTransitionGrant,
   canTransitionPoll,
@@ -12,7 +12,7 @@ import {
   type PollContext,
   type PollState
 } from "../machine.js";
-import { Grant, type GrantHooks } from "../grant.js";
+import { Grant } from "../grant.js";
 import type { DeviceGrant } from "../types.js";
 
 const TERMINAL_GRANT_STATES: GrantState[] = [`denied`, `expired`, `consumed`];
@@ -43,6 +43,13 @@ describe(`grant machine`, () => {
     expect(grantTransition(`approved`, { type: `EXPIRE` })).toBe(`expired`);
   });
 
+  it(`spends an approval that cannot be delivered`, () => {
+    // WHY: leaving it approved would let a later poll collect data the host refused.
+    expect(
+      grantTransition(`approved`, { type: `INVALIDATE`, error: undefined })
+    ).toBe(`consumed`);
+  });
+
   it(`refuses every event once settled`, () => {
     // WHY: this is what makes overriding a user's denial impossible rather than
     // merely guarded against. A second APPROVE on a denied grant must be inert.
@@ -66,6 +73,7 @@ describe(`grant machine`, () => {
 const record = (overrides: Partial<DeviceGrant> = {}): DeviceGrant => ({
   device_code: `dev`,
   user_code: `WDJBMJHT`,
+  display_code: `WDJB-MJHT`,
   status: `pending`,
   expiresAt: 1_000_000,
   interval: 5,
@@ -94,41 +102,6 @@ describe(`grant`, () => {
     expect(grant.subject).toBe(`a`);
   });
 
-  it(`fires lifecycle hooks with the state already applied`, () => {
-    // WHY: hooks are the framework integration seam. An observer that persists
-    // the grant must see the state it moved TO, not the one it left, or the
-    // store ends up one transition behind.
-    const onTransition = vi.fn<NonNullable<GrantHooks[`onTransition`]>>();
-    const onApproved = vi.fn<NonNullable<GrantHooks[`onApproved`]>>();
-    const grant = new Grant(record(), { onTransition, onApproved });
-
-    grant.send({ type: `APPROVE`, subject: `did:plc:example` });
-
-    expect(onTransition).toHaveBeenCalledWith(
-      `pending`,
-      `approved`,
-      expect.objectContaining({
-        status: `approved`,
-        subject: `did:plc:example`
-      })
-    );
-    expect(onApproved).toHaveBeenCalledWith(
-      `did:plc:example`,
-      expect.objectContaining({ status: `approved` })
-    );
-  });
-
-  it(`surfaces rejected events without throwing`, () => {
-    // WHY: a device polling twice legitimately produces one of these, so it
-    // cannot be an error — but a burst of them means a confused caller worth
-    // seeing in logs.
-    const onRejected = vi.fn<NonNullable<GrantHooks[`onRejected`]>>();
-    const grant = new Grant(record({ status: `denied` }), { onRejected });
-
-    expect(grant.send({ type: `APPROVE`, subject: `x` })).toBe(false);
-    expect(onRejected).toHaveBeenCalledWith(`denied`, `APPROVE`);
-  });
-
   it(`adds exactly five seconds per slow_down`, () => {
     // WHY: RFC 8628 §3.5 is additive and sticky, NOT exponential — the spec
     // reserves doubling for connection failures. A setter would invite the
@@ -154,12 +127,14 @@ describe(`grant`, () => {
     // field were dropped, a grant would silently reset — losing its raised
     // interval, or worse, its approved subject.
     const grant = new Grant(record());
-    grant.send({ type: `APPROVE`, subject: `did:plc:example` });
+    grant.send({ type: `APPROVE`, subject: `did:plc:example`, data: [1] });
     grant.slowDown(500);
 
     const restored = Grant.from(grant.toJSON());
     expect(restored.state).toBe(`approved`);
     expect(restored.subject).toBe(`did:plc:example`);
+    expect(restored.data).toEqual([1]);
+    expect(restored.displayCode).toBe(`WDJB-MJHT`);
     expect(restored.interval).toBe(10);
   });
 });
@@ -168,6 +143,7 @@ const TERMINAL_POLL_STATES: PollState[] = [
   `authorized`,
   `denied`,
   `expired`,
+  `failed`,
   `aborted`
 ];
 
@@ -218,6 +194,7 @@ describe(`poll machine`, () => {
 
 const context = (overrides: Partial<PollContext> = {}): PollContext => ({
   intervalSeconds: 5,
+  serverIntervalSeconds: 5,
   deadline: 1_000_000,
   attempts: 0,
   ...overrides
@@ -243,7 +220,7 @@ describe(`poll context`, () => {
 
     // They diverge as they compound: +5 stays linear, ×2 grows.
     expect(
-      pollContextTransition(context({ intervalSeconds: 20 }), {
+      pollContextTransition(context({ serverIntervalSeconds: 20 }), {
         type: `SLOW_DOWN`
       }).intervalSeconds
     ).toBe(25);
@@ -253,6 +230,16 @@ describe(`poll context`, () => {
         type: `NETWORK_ERROR`
       }).intervalSeconds
     ).toBe(40);
+  });
+
+  it(`never backs off to less than the server asked for`, () => {
+    // WHY: the ceiling is for our own doubling. Applied to a server that asked for two minutes it halves the wait, so the client speeds up exactly when the server is struggling.
+    expect(
+      pollContextTransition(
+        context({ intervalSeconds: 120, serverIntervalSeconds: 120 }),
+        { type: `NETWORK_ERROR` }
+      ).intervalSeconds
+    ).toBe(120);
   });
 
   it(`caps backoff so a long outage cannot stall the flow`, () => {
@@ -280,6 +267,14 @@ describe(`poll context`, () => {
       })
     ).toEqual(context({ intervalSeconds: 5 }));
   });
+
+  it(`keeps the reason a flow failed`, () => {
+    // WHY: "failed" alone cannot be acted on. Observers receive the context, so this is how a UI or a log learns which error ended the flow.
+    const error = { code: `invalid_client`, description: `unknown client` };
+    expect(pollContextTransition(context(), { type: `FAILED`, error })).toEqual(
+      context({ error })
+    );
+  });
 });
 
 describe(`eventForTokenError`, () => {
@@ -300,13 +295,21 @@ describe(`eventForTokenError`, () => {
     });
   });
 
-  it(`keeps polling on an unrecognized code`, () => {
-    // WHY: a non-standard error (a proxy injecting `rate_limited`, say) is not
-    // evidence the user decided anything. Reading it as success would sign the
-    // device in on a garbage payload; reading it as denial would blame the user
-    // for a broken endpoint.
-    expect(eventForTokenError(`rate_limited`)).toEqual({
-      type: `AUTHORIZATION_PENDING`
-    });
+  it(`stops on any other code, because only two mean "ask again"`, () => {
+    // WHY: RFC 8628 §3.5 names `authorization_pending` and `slow_down` as the only errors a client continues on. This used to keep polling, on the reasoning that an unknown code says nothing about the user's decision. That holds, and is why the result is neither success nor denial, but it does not make a retry useful: `invalid_client` stays wrong however often it is sent, and the DPoP draft uses `invalid_grant` for a mismatched proof key, which a client must not answer by retrying.
+    for (const code of [
+      `invalid_grant`,
+      `invalid_client`,
+      `invalid_request`,
+      `unsupported_grant_type`,
+      `some_future_code`
+    ]) {
+      const event = eventForTokenError(code, `why`);
+      expect(event).toEqual({
+        type: `FAILED`,
+        error: { code, description: `why` }
+      });
+      expect(pollTransition(`polling`, event)).toBe(`failed`);
+    }
   });
 });

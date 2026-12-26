@@ -14,7 +14,12 @@ import {
 import { parseScannedCode } from "../scanner.js";
 import type { QrScanner } from "../scanner.js";
 
-const GRANT: ResolvedGrant = { userCode: `WDJB-MJHT`, clientId: `taproom-tv` };
+const GRANT: ResolvedGrant = {
+  userCode: `WDJB-MJHT`,
+  clientId: `taproom-tv`,
+  client: { name: `Taproom TV`, uri: `https://tv.example` },
+  expiresInSeconds: 600
+};
 
 const setup = (
   options: Partial<ConstructorParameters<typeof ApprovalClient>[0]> = {}
@@ -137,6 +142,36 @@ describe(`approval client`, () => {
     await expect(client.confirm(`wdjb mjht`)).resolves.toBe(true);
   });
 
+  it(`does not let a check of one code count for another`, async () => {
+    // WHY: a biometric prompt can stay open while the user goes back and scans a different screen. Its answer was about the first code, and letting it through would approve the second without any check at all.
+    const onChallengeFailed =
+      vi.fn<NonNullable<ApprovalHooks[`onChallengeFailed`]>>();
+    for (const ok of [true, false]) {
+      const answer = Promise.withResolvers<{ ok: boolean }>();
+      const { client, submit } = setup({
+        // The same object both times, so telling the two apart cannot rest on what the host returns.
+        resolve: async () => GRANT,
+        challenge: {
+          kind: `slow`,
+          present: () => null,
+          verify: async () => answer.promise
+        },
+        hooks: { onChallengeFailed }
+      });
+      await client.submitCode(`WDJB-MJHT`);
+      const first = client.confirm();
+      client.reset();
+      await client.submitCode(`BCDF-GHJK`);
+      answer.resolve({ ok });
+
+      await expect(first).resolves.toBe(false);
+      expect(client.confirmed).toBe(false);
+      await expect(client.approve()).resolves.toBe(false);
+      expect(submit).not.toHaveBeenCalled();
+    }
+    expect(onChallengeFailed).not.toHaveBeenCalled();
+  });
+
   it(`reports transitions so a UI can render from state alone`, async () => {
     // WHY: the library ships no components. Hooks are the entire integration
     // surface for React, Vue, Svelte, and React Native alike.
@@ -153,6 +188,29 @@ describe(`approval client`, () => {
       `submitting`,
       `approved`
     ]);
+  });
+
+  it(`reports a recorded approval as one even when a hook fails`, async () => {
+    // WHY: by then the server has the decision. An error escaping from a hook would reject `approve()`, and the page would tell the user it did not work while their device signs in.
+    const failure = new Error(`render failed`);
+    const onHookError = vi.fn<NonNullable<ApprovalHooks[`onHookError`]>>();
+    const { client } = setup({
+      hooks: {
+        onHookError,
+        onTransition: () => {
+          throw failure;
+        },
+        onSettled: () => {
+          throw failure;
+        }
+      }
+    });
+
+    await client.submitCode(`WDJB-MJHT`);
+    await client.confirm();
+    await expect(client.approve()).resolves.toBe(true);
+    expect(client.state).toBe(`approved`);
+    expect(onHookError).toHaveBeenCalledWith(failure);
   });
 
   it(`recovers from a network failure`, async () => {
@@ -213,7 +271,38 @@ describe(`challenges`, () => {
 
     const prompt = strategy.present(`WDJB-MJHT`);
     expect(prompt.choices).toHaveLength(3);
-    expect(prompt.choices.filter((c) => c === `WDJBMJHT`)).toHaveLength(1);
+    expect(prompt.choices.filter((c) => c === `WDJB-MJHT`)).toHaveLength(1);
+  });
+
+  it(`writes every choice of a triplet the way the screen writes the code`, () => {
+    // WHY: the user matches shapes across a room. A choice without the dash is harder to compare, and if only the real one had it, nobody would need to look at the screen to pick it.
+    let counter = 0;
+    const strategy = tripletChallenge({
+      generate: () => [`BCDFGHJK`, `LMNP-QRST`][counter++],
+      shuffle: (items) => items
+    });
+
+    expect(strategy.present(`WDJB-MJHT`).choices).toEqual([
+      `WDJB-MJHT`,
+      `BCDF-GHJK`,
+      `LMNP-QRST`
+    ]);
+  });
+
+  it(`puts the real code in every position about equally often`, () => {
+    // WHY: a user who learns that the answer is usually in the middle can pass without reading anything.
+    const positions = [0, 0, 0];
+    for (let i = 0; i < 3000; i++) {
+      let counter = 0;
+      const { choices } = tripletChallenge({
+        generate: () => [`BCDF-GHJK`, `LMNP-QRST`][counter++]
+      }).present(`WDJB-MJHT`);
+      positions[choices.indexOf(`WDJB-MJHT`)] += 1;
+    }
+    for (const count of positions) {
+      expect(count).toBeGreaterThan(850);
+      expect(count).toBeLessThan(1150);
+    }
   });
 
   it(`only accepts the real code from a triplet`, async () => {

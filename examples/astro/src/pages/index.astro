@@ -1,10 +1,10 @@
 ---
+import { forwardedOrigin } from "@saeris/hanko/handlers";
 import Base from "../layouts/Base.astro";
-import { originOf } from "../lib/hanko.js";
 
 // Derived from this request, so it reports the host the browser actually
 // reached rather than whatever the server was configured with at boot.
-const origin = originOf(Astro.request, Astro.url);
+const origin = forwardedOrigin(Astro.request);
 const isLocal = /localhost|127\.0\.0\.1/u.test(origin);
 ---
 
@@ -36,12 +36,6 @@ const isLocal = /localhost|127\.0\.0\.1/u.test(origin);
           stops resolving.
         </li>
       </ol>
-
-      <p class="tools">
-        Just want to read a code? <a href="/scanner">/scanner</a> decodes
-        anything you point it at. <a href="/scanner-debug">/scanner-debug</a>
-        reports each stage on screen, for when a phone has no console to check.
-      </p>
 
       <p class="note" data-tone={isLocal ? `warn` : `ok`}>
         Serving from <code>{origin}</code>.{` `}
@@ -87,14 +81,6 @@ const isLocal = /localhost|127\.0\.0\.1/u.test(origin);
   }
   a {
     color: var(--accent);
-  }
-  .tools {
-    margin: 0;
-    padding-top: 0.75rem;
-    border-top: 1px solid var(--line);
-    font-size: 0.9rem;
-    color: var(--ink-dim);
-    line-height: 1.55;
   }
   .note {
     margin: 0;

@@ -34,70 +34,49 @@
   "exports": {
     ".": {
       "import": {
-        "development": "./src/index.ts",
+        "@saeris/hanko-source": "./src/index.ts",
         "types": "./dist/index.d.mts",
         "default": "./dist/index.mjs"
       }
     },
     "./qr": {
       "import": {
-        "development": "./src/qr.ts",
+        "@saeris/hanko-source": "./src/qr.ts",
         "types": "./dist/qr.d.mts",
         "default": "./dist/qr.mjs"
       }
     },
     "./client": {
       "import": {
-        "development": "./src/client/index.ts",
+        "@saeris/hanko-source": "./src/client/index.ts",
         "types": "./dist/client/index.d.mts",
         "default": "./dist/client/index.mjs"
       }
     },
     "./approve": {
       "import": {
-        "development": "./src/approve/index.ts",
+        "@saeris/hanko-source": "./src/approve/index.ts",
         "types": "./dist/approve/index.d.mts",
         "default": "./dist/approve/index.mjs"
       }
     },
-    "./scan": {
-      "import": {
-        "development": "./src/scan/index.ts",
-        "types": "./dist/scan/index.d.mts",
-        "default": "./dist/scan/index.mjs"
-      }
-    },
-    "./scan/linear": {
-      "import": {
-        "development": "./src/scan/linear/index.ts",
-        "types": "./dist/scan/linear/index.d.mts",
-        "default": "./dist/scan/linear/index.mjs"
-      }
-    },
-    "./scan/worker": {
-      "import": {
-        "development": "./src/scan/worker.ts",
-        "types": "./dist/scan/worker.d.mts",
-        "default": "./dist/scan/worker.mjs"
-      }
-    },
     "./handlers": {
       "import": {
-        "development": "./src/handlers.ts",
+        "@saeris/hanko-source": "./src/handlers.ts",
         "types": "./dist/handlers.d.mts",
         "default": "./dist/handlers.mjs"
       }
     },
     "./stores/memory": {
       "import": {
-        "development": "./src/stores/memory.ts",
+        "@saeris/hanko-source": "./src/stores/memory.ts",
         "types": "./dist/stores/memory.d.mts",
         "default": "./dist/stores/memory.mjs"
       }
     },
     "./stores/kv": {
       "import": {
-        "development": "./src/stores/kv.ts",
+        "@saeris/hanko-source": "./src/stores/kv.ts",
         "types": "./dist/stores/kv.d.mts",
         "default": "./dist/stores/kv.mjs"
       }
@@ -109,14 +88,9 @@
     "registry": "https://registry.npmjs.org"
   },
   "scripts": {
-    "bench": "node bench/decode.mjs",
-    "bench:corpus": "node bench/corpus.mjs",
-    "bench:barcodes": "node bench/barcodes.mjs",
     "build": "vp pack",
     "check": "vp check",
     "ci": "vp pack && vp check && vp test",
-    "corpus": "node scripts/fetch-corpus.mjs",
-    "corpus:barcodes": "node scripts/fetch-barcodes.mjs",
     "demo": "vp pack && yarn workspace @saeris/hanko-example-astro run dev",
     "demo:share": "vp pack && yarn workspace @saeris/hanko-example-astro run share",
     "format": "vp check --fix",

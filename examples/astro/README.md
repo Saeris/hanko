@@ -12,9 +12,7 @@ yarn demo
 Open <http://localhost:4321>. Two browser windows are enough to walk the flow —
 one on `/tv`, one on `/link` — and the typed-code path works fully.
 
-That builds the library first. The example imports `@saeris/hanko` by package
-name and resolves through its `exports` map, so it exercises the published
-surface rather than reaching into source.
+That builds the library first. The example imports `@saeris/hanko` by package name. `yarn demo` serves it from the library's source, through the `@saeris/hanko-source` export condition that `astro.config.mjs` turns on for the dev server, so an edit to the library shows up without a rebuild. `astro build` leaves the condition off and uses the built package, the way your app will.
 
 ## With a real phone
 
@@ -137,13 +135,12 @@ and may need the URL opened from a QR rather than typed.
 
 1. **Phone:** open `/signin` and find your ATProto handle. It resolves against
    the public API and carries the DID — not the handle — as the identity the
-   other device inherits.
+   other device inherits. The handle is kept only to show who is signed in.
 2. **Second screen:** open `/tv` — a browser tab, a Pi, a Fire Stick. **Use the
    same tunnel URL**, not `localhost`. It shows a code and a QR and polls.
 3. **Phone:** the approval screen opens a camera first. Point it at the QR, or
    tap "enter the code instead".
-4. **Phone:** check the code shown matches the one on that device, then
-   approve or deny.
+4. **Phone:** check that the device named is the one you are signing in, and that the code matches the one on its screen, then approve or deny.
 5. **Second screen:** its next poll picks up the decision and the whole panel
    becomes an outcome — the code and QR are stale by then.
 6. **Phone:** you land on `/account`, where the new device appears as a row
@@ -151,7 +148,7 @@ and may need the URL opened from a QR rather than typed.
    resolving.
 
 Reloading `/tv` keeps the same code — the grant is bound to that browser, so a
-refresh does not invalidate a code someone is halfway through typing.
+refresh does not invalidate a code someone is halfway through typing. The cookie behind that holds the device code and nothing else. The page asks the server about it with `peek`, which does not collect the approval. A page that looked up a user code from the cookie instead would tell anyone who can write a cookie which codes are live.
 
 ## Why there is no "type the code again" step
 
@@ -166,12 +163,11 @@ screens**, followed by approve or deny. It is not a memory test. An earlier
 version of this demo made you re-type the code you had just typed, which proved
 nothing and is friction Plex, Steam and Discord all avoid.
 
-So the approval screen shows two things — which client is asking, and the code
-to check against that device — and then two buttons.
+So the approval screen shows which client is asking and the code to check against that device, warns you to approve only a sign-in you started yourself, and offers two buttons of the same size. The name comes from `describeClient` on the server, not from the device, because a device can call itself anything.
 
-`hanko` still ships `codeEntryChallenge` and `tripletChallenge` for hosts that
-want a higher bar on a riskier action. The demo does not use them, because the
-RFC does not ask for them here.
+The comparison only helps someone who has the real device in front of them. It does not stop an attacker who sends their own code and talks a user through approving it; the [security section][security] of the main README covers what does.
+
+`hanko` still ships `codeEntryChallenge` and `tripletChallenge` for hosts that want to slow the user down before a riskier action. They run entirely in the browser and the server never hears the result, so they are a prompt to look, not proof that anyone did. The demo does not use them, because the RFC does not ask for them here.
 
 ## The device list
 
@@ -193,53 +189,28 @@ can be followed across three devices without attaching a debugger to any.
 
 ## The surfaces
 
-| Route            | Device                | What it does                                       |
-| ---------------- | --------------------- | -------------------------------------------------- |
-| `/`              | either                | the map, and whether this URL reaches a phone      |
-| `/tv`            | the screen signing in | shows the code and QR, polls for approval          |
-| `/link`          | your phone            | scans or accepts a code, confirms, approves        |
-| `/signin`        | your phone            | resolves an ATProto handle to a DID                |
-| `/account`       | your phone            | signed-in devices, revoke, sign out                |
-| `/scanner`       | your phone            | the type, the payload, and a link if it is one     |
-| `/scanner-debug` | your phone            | the same, stage by stage, staying open for a shelf |
+| Route      | Device                | What it does                                  |
+| ---------- | --------------------- | --------------------------------------------- |
+| `/`        | either                | the map, and whether this URL reaches a phone |
+| `/tv`      | the screen signing in | shows the code and QR, polls for approval     |
+| `/link`    | your phone            | scans or accepts a code, confirms, approves   |
+| `/signin`  | your phone            | resolves an ATProto handle to a DID           |
+| `/account` | your phone            | signed-in devices, revoke, sign out           |
 
-`/tv` is inline CSS and dependency-free JavaScript, so it costs nothing on
-modest hardware.
+`/tv` polls with `DeviceAuthClient` from `@saeris/hanko/client`, so the pacing, the backing off and the decision about when to give up are the library's, and the page only says what each outcome looks like.
 
 The phone surfaces carry a bottom nav bar; `/tv` does not, since it has no
-pointer or keyboard to operate one. Signing in there sends the device to
-`/account` after a moment, standing in for the content a real one would show.
-
-## Scanning things that are not QR codes
-
-Both scanner routes read QR **and** the EAN/UPC family — the barcodes on
-product packaging, which includes Japanese JAN codes, books and magazines,
-since all of those are EAN-13 underneath.
-
-`src/workers/decoder.ts` runs both decoders and shows how they compose. The
-order is deliberate: QR carries Reed-Solomon correction so a wrong read is
-essentially impossible, while a linear barcode has only a check digit, one in
-ten of which passes by chance. Asking the safer one first means a frame holding
-a QR never reaches the riskier one.
-
-`/scanner-debug` keeps running after a decode rather than stopping, so a shelf
-can be worked through without reloading, and counts distinct readings so
-scanning the same label repeatedly does not look like progress.
+pointer or keyboard to operate one. Signing in there stays on that screen and says who signed in, standing in for the content a real one would show.
 
 ## What this demo takes shortcuts on
 
-- **`MemoryDeviceGrantStore`** dies with the process and is not shared between
-  instances. Correct for one Node process, wrong for the edge deployment this
-  library targets — swap in `KvDeviceGrantStore`.
-- **In-memory rate limiting.** Five attempts per minute per (IP, code), which
-  is what makes the 4-character code safe — at ~17 bits it is trivially
-  brute-forceable without a cap. Per-instance, so an attacker on a real
-  deployment would spread attempts across instances; use a shared store there.
+- **`MemoryDeviceGrantStore`** dies with the process and is not shared between instances. That is right for one Node process and wrong for several: there, use your database or a `KvDeviceGrantStore` over something with an atomic compare-and-set, such as Redis or a Durable Object. Cloudflare Workers KV has no such operation and will not work.
+- **In-memory rate limiting.** Ten requests per minute per signed-in approver, and approving a device takes two. Counts are per instance, so a real deployment with several needs a shared limiter. `/api/device/authorize` has no limit here at all, and yours should: it takes no sign-in, and every call stores a grant.
 - **`checkOrigin: false`.** Astro rejects form-encoded POSTs whose `Origin`
   does not match, which is right for browser forms and wrong for the device
   endpoints — a Fire Stick sends no `Origin`, and the RFC requires form
-  encoding. A production app should keep the check on and exempt only the two
-  device routes.
+  encoding. Every route that acts for whoever is signed in checks `Origin` itself instead, through `sameOrigin`: `/api/link`, `/api/sessions`, `/signin` and `/signout`. A production app is safer keeping the check on and exempting only the two device routes, since a new route is then covered without anyone remembering to.
+- **The public address is worked out per request.** `Origin` is compared with `PUBLIC_ORIGIN` when that is set, and otherwise with the address Astro reports. Astro believes a proxy's headers only for the hosts in `security.allowedDomains`, which lists the ones Portless and ngrok use. Behind any other proxy or tunnel, set `PUBLIC_ORIGIN`, or approving answers `invalid_origin`. The link in the QR still follows the forwarded headers, so that one server works on a tunnel and a LAN at once.
 - **Placeholder app IDs** in the association files. Replace them with a real
   `<TEAM_ID>.<BUNDLE_ID>` and Play-signed fingerprint and the same QR opens a
   native app instead of this page — no change to the payload.
@@ -254,11 +225,8 @@ scanning the same label repeatedly does not look like progress.
 - **Sessions live in memory**, so they die with the process and are not shared
   between instances. Revocation is genuinely enforced, but only within one
   server; put them in the same store as the grants for anything real.
-- **The QR scanner uses [`qr-scanner`][qr-scanner]**, not the native
-  `BarcodeDetector` — that API is a WICG incubation Safari has never shipped,
-  so on an iPhone it decodes nothing. `qr-scanner` is ~6 kB gzipped, falls back
-  to its own worker where no native detector exists, and is imported
-  dynamically so only a page that opens a camera pays for it.
+- **The QR scanner is [`@saeris/handoku`][handoku]**, not the native `BarcodeDetector` — that API is a WICG incubation Safari has never shipped, so on an iPhone it decodes nothing. handoku decodes in a worker and is imported dynamically, so only a page that opens a camera pays for it.
 
 [portless]: https://github.com/vercel-labs/portless
-[qr-scanner]: https://github.com/nimiq/qr-scanner
+[handoku]: https://github.com/Saeris/handoku
+[security]: ../../README.md#-what-it-protects-and-what-it-does-not

@@ -10,11 +10,11 @@ import { createDeviceSession } from "../../../lib/sessions.js";
 export const POST: APIRoute = async ({ request }) =>
   createTokenHandler({
     server: hanko,
-    createSession: (subject) => {
+    createSession: ({ subject, clientId }) => {
       const session = createDeviceSession({
         subject,
         handle: subjectHandle(subject),
-        clientId: `demo-tv`,
+        clientId: clientId ?? `unknown`,
         userAgent: request.headers.get(`user-agent`)
       });
 

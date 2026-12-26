@@ -13,9 +13,11 @@
  *
  * What works today, in rough order of preference:
  *
+ * - **`@saeris/handoku`** — dependency-free, decodes in a worker, and tries
+ *   both polarities. It does not manage the camera. See the Astro example.
  * - **`qr-scanner`** — ~6 kB gzipped, self-contained, uses a native
  *   `BarcodeDetector` where one exists and its own worker otherwise. It owns
- *   the camera too, which is most of the work. See the Astro example.
+ *   the camera too, which is most of the work.
  * - **`barcode-detector`** — a ponyfill over ZXing-C++/WASM. More formats and
  *   actively maintained, but it fetches its WASM from a CDN at runtime, which
  *   is a poor default on an authentication screen.

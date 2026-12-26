@@ -25,8 +25,8 @@ export const GET: APIRoute = ({ request }) => {
  * Origin-checked for the same reason as approval: signing someone's devices
  * out from another site would be a denial-of-service worth having.
  */
-export const POST: APIRoute = async ({ request }) => {
-  if (!sameOrigin(request)) {
+export const POST: APIRoute = async ({ request, url }) => {
+  if (!sameOrigin(request, url)) {
     return Response.json({ error: `invalid_origin` }, { status: 403 });
   }
 

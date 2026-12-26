@@ -26,16 +26,28 @@ import {
   type QrScanner
 } from "../scanner.js";
 import { noChallenge, type ChallengeStrategy } from "../challenge.js";
+import { runHook } from "../run-hook.js";
+import type { ClientDescription } from "../types.js";
 
 /** What the approval endpoint tells us about a code. */
 export interface ResolvedGrant {
-  /** The code, as the server has it. Display this for the user to check. */
+  /** The code, exactly as the device shows it. Display this for the user to check. */
   userCode: string;
-  /** Optional detail a host may show: which client is asking, and for what. */
+  /** Which client is asking. */
   clientId?: string;
+  /**
+   * Who that is, from the server's `describeClient`. Show it prominently, with the warning to approve only a request they started themselves.
+   *
+   * When the device is its own server, the client is the device. Show the name printed on its screen, and what approving changes: "Taproom board 2 will show this venue's tap list".
+   */
+  client?: ClientDescription;
+  /** What the client asks for. */
   scope?: string;
+  /** Seconds the user has left to decide. */
+  expiresInSeconds?: number;
 }
 
+/** Observers of the approval. All optional. One that throws or rejects cannot fail the approval around it. */
 export interface ApprovalHooks {
   /** Any successful transition. The main binding point for a UI. */
   onTransition?: (from: ApprovalState, to: ApprovalState) => void;
@@ -49,19 +61,23 @@ export interface ApprovalHooks {
   onSettled?: (state: ApprovalState) => void;
   /** Recoverable failure — camera or network. */
   onError?: (error: unknown, state: ApprovalState) => void;
+  /** Another hook threw or rejected. Defaults to `console.error`. */
+  onHookError?: (error: unknown) => void;
 }
 
 export interface ApprovalClientOptions {
   /** Resolve a code to a grant. Usually `GET /link?user_code=…`. */
   resolve: (userCode: string) => Promise<ResolvedGrant | null>;
-  /** Record the decision. Usually `POST /link`. */
+  /**
+   * Record the decision. Usually `POST /link`.
+   *
+   * Must reject when the server refuses it. `fetch` resolves on a 404 or a 429, so check `response.ok`: resolving here is what tells the user their approval worked.
+   */
   submit: (userCode: string, approved: boolean) => Promise<void>;
   /**
-   * How the user proves they are looking at the requesting screen.
+   * What the user has to do before they can approve.
    *
-   * Defaults to {@link noChallenge} — one tap, what Discord and Steam ship.
-   * For a public screen prefer `codeEntryChallenge` or `tripletChallenge`,
-   * which is what RFC 8628 §5.4 actually asks for.
+   * Defaults to {@link noChallenge} — one tap, what Discord and Steam ship. `codeEntryChallenge` and `tripletChallenge` make them read the code first, which helps when several screens are in view. None of them proves the user can see the screen, and the server never learns the result.
    */
   challenge?: ChallengeStrategy;
   /** Needed only for the in-app scanning path. */
@@ -134,9 +150,15 @@ export class ApprovalClient {
     if (to === from) return false;
 
     this.#state = to;
-    this.#hooks.onTransition?.(from, to);
-    if (isApprovalSettled(to)) this.#hooks.onSettled?.(to);
+    this.#notify(() => this.#hooks.onTransition?.(from, to));
+    if (isApprovalSettled(to)) {
+      this.#notify(() => this.#hooks.onSettled?.(to));
+    }
     return true;
+  }
+
+  #notify(call: () => unknown): void {
+    void runHook(call, this.#hooks.onHookError);
   }
 
   /** Open the scanner (in-app path). */
@@ -160,7 +182,7 @@ export class ApprovalClient {
       detected = await this.#scanner.detect(source);
     } catch (error) {
       this.#send({ type: `ERROR` });
-      this.#hooks.onError?.(error, this.#state);
+      this.#notify(() => this.#hooks.onError?.(error, this.#state));
       return null;
     }
 
@@ -182,14 +204,14 @@ export class ApprovalClient {
    */
   async submitCode(userCode: string): Promise<boolean> {
     if (!this.#send({ type: `CODE`, userCode })) return false;
-    this.#hooks.onCode?.(userCode);
+    this.#notify(() => this.#hooks.onCode?.(userCode));
 
     let resolved: ResolvedGrant | null;
     try {
       resolved = await this.#resolve(userCode);
     } catch (error) {
       this.#send({ type: `ERROR` });
-      this.#hooks.onError?.(error, this.#state);
+      this.#notify(() => this.#hooks.onError?.(error, this.#state));
       return false;
     }
 
@@ -198,7 +220,8 @@ export class ApprovalClient {
       return false;
     }
 
-    this.#grant = resolved;
+    // A copy, so that each submission has a grant of its own even if the host returns the same object twice. `confirm` relies on that.
+    this.#grant = { ...resolved };
     // Prompt built from the SERVER's code, not the scanned one: a triplet
     // built from an attacker-supplied string would present decoys around a
     // code that is not the one being authorized.
@@ -206,7 +229,7 @@ export class ApprovalClient {
     this.#challengePassed = false;
     this.#challengeAttempts = 0;
     this.#send({ type: `RESOLVED` });
-    this.#hooks.onResolved?.(resolved, this.#prompt);
+    this.#notify(() => this.#hooks.onResolved?.(resolved, this.#prompt));
     return true;
   }
 
@@ -217,15 +240,20 @@ export class ApprovalClient {
    * a biometric returns) and enable the approve button only once it passes.
    */
   async confirm(answer?: unknown): Promise<boolean> {
-    if (this.#state !== `confirming` || !this.#grant) return false;
+    const grant = this.#grant;
+    if (this.#state !== `confirming` || !grant) return false;
 
-    const result = await this.#challenge.verify(answer, this.#grant.userCode);
+    const result = await this.#challenge.verify(answer, grant.userCode);
+    // The user has moved on to another code. This answer says nothing about it.
+    if (this.#grant !== grant) return false;
     this.#challengeAttempts += 1;
 
     if (!result.ok) {
       this.#challengePassed = false;
       this.#send({ type: `CHALLENGE_FAILED` });
-      this.#hooks.onChallengeFailed?.(result.reason, this.#challengeAttempts);
+      this.#notify(() =>
+        this.#hooks.onChallengeFailed?.(result.reason, this.#challengeAttempts)
+      );
       return false;
     }
 
@@ -265,7 +293,7 @@ export class ApprovalClient {
       await this.#submit(this.#grant.userCode, approved);
     } catch (error) {
       this.#send({ type: `ERROR` });
-      this.#hooks.onError?.(error, this.#state);
+      this.#notify(() => this.#hooks.onError?.(error, this.#state));
       return false;
     }
 
@@ -318,3 +346,4 @@ export {
   pwaLaunchHandler
 } from "../linking.js";
 export type { LinkConfig, LinkSource, ParsedApprovalLink } from "../linking.js";
+export type { ClientDescription } from "../types.js";

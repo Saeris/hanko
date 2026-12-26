@@ -32,28 +32,30 @@ export const NUMERIC_ALPHABET = `0123456789`;
 const DEVICE_CODE_BYTES = 32;
 
 /**
- * Rejection-sampled index into `alphabet`.
+ * Rejection-sampled index below `size`, which can be at most 256.
  *
- * A naive `byte % alphabet.length` is biased whenever 256 is not a multiple of
+ * A naive `byte % size` is biased whenever 256 is not a multiple of
  * the alphabet size (it is not, for 20): low indices would come up more often.
  * We discard bytes above the largest clean multiple instead. This matters — a
  * skewed distribution shrinks the effective keyspace an attacker must search.
  */
-const unbiasedIndex = (alphabet: string): number => {
-  const limit = Math.floor(256 / alphabet.length) * alphabet.length;
+export const randomIndex = (size: number): number => {
+  const limit = Math.floor(256 / size) * size;
+  // One byte cannot reach further, and no byte would ever be accepted.
+  if (limit === 0) throw new RangeError(`cannot draw from ${size} choices`);
   const buf = new Uint8Array(1);
   let byte: number;
   do {
     crypto.getRandomValues(buf);
     byte = buf[0]!;
   } while (byte >= limit);
-  return byte % alphabet.length;
+  return byte % size;
 };
 
 export interface UserCodeOptions {
   /** Significant characters, excluding any separator. Spec example uses 8. */
   length?: number;
-  /** Character set to draw from. Defaults to {@link BASE20_ALPHABET}. */
+  /** Character set to draw from. Defaults to {@link BASE20_ALPHABET}. Only A-Z and 0-9, each at most once, because typed codes are reduced to those before they are compared. */
   alphabet?: string;
   /**
    * Inserted every `groupSize` characters purely for legibility.
@@ -65,24 +67,49 @@ export interface UserCodeOptions {
 }
 
 /**
+ * Refuse options whose codes would be guessable or could not be matched.
+ *
+ * The server runs this when it is constructed, so a bad alphabet fails at startup rather than on a screen.
+ */
+export const checkUserCodeOptions = ({
+  length = 8,
+  alphabet = BASE20_ALPHABET
+}: UserCodeOptions = {}): void => {
+  if (!Number.isInteger(length) || length < 1) {
+    throw new RangeError(`user code length must be a whole number >= 1`);
+  }
+  if (alphabet.length < 2) {
+    throw new RangeError(`alphabet needs >= 2 characters`);
+  }
+  // Anything normalization drops or changes is a character no typed code can contain. A code made only of those would be stored as the empty string.
+  // oxlint-disable-next-line no-use-before-define -- declared next to the rule it implements, further down
+  if (normalizeUserCode(alphabet) !== alphabet) {
+    throw new RangeError(`alphabet may only contain A-Z and 0-9`);
+  }
+  if (new Set(alphabet).size !== alphabet.length) {
+    throw new RangeError(`alphabet repeats a character`);
+  }
+};
+
+/**
  * Generate a user-facing code, formatted for display.
  *
  * Defaults follow the spec's worked example: 8 base-20 characters shown as
  * `WDJB-MJHT`.
  */
-export const generateUserCode = ({
-  length = 8,
-  alphabet = BASE20_ALPHABET,
-  separator = `-`,
-  groupSize = 4
-}: UserCodeOptions = {}): string => {
-  if (length < 1) throw new RangeError(`user code length must be >= 1`);
-  if (alphabet.length < 2) {
-    throw new RangeError(`alphabet needs >= 2 characters`);
-  }
+export const generateUserCode = (options: UserCodeOptions = {}): string => {
+  checkUserCodeOptions(options);
+  const {
+    length = 8,
+    alphabet = BASE20_ALPHABET,
+    separator = `-`,
+    groupSize = 4
+  } = options;
 
   let code = ``;
-  for (let i = 0; i < length; i++) code += alphabet[unbiasedIndex(alphabet)];
+  for (let i = 0; i < length; i++) {
+    code += alphabet[randomIndex(alphabet.length)];
+  }
 
   if (!separator || groupSize < 1) return code;
 

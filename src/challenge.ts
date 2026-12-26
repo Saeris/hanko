@@ -12,11 +12,12 @@
  * other screen. All are legitimate for different risk levels, so the strategy
  * is pluggable and the machine only cares whether it passed.
  *
- * These run on the ALREADY AUTHENTICATED device. They do not authenticate the
- * user — they establish that the user can see the screen requesting access.
+ * These run on the ALREADY AUTHENTICATED device. They do not authenticate the user, and the server never learns whether one passed: they guard your approval UI, not your approval endpoint.
+ *
+ * Nor do they prove the user can see the requesting screen. A challenge only checks what the user knows about the code, and a phisher who starts a flow on their own device can relay the code along with the link. RFC 10027 §4.1.1 notes that nothing proves to the user the code is being shown where the service intended, and §6.1.13 says user education is insufficient on its own and SHOULD be used with other controls. Treat these checks the same way: pair them with controls the server enforces, such as short expiry and rate limiting.
  */
 
-import { normalizeUserCode } from "./codes.js";
+import { normalizeUserCode, randomIndex } from "./codes.js";
 
 /** Outcome of a challenge attempt. */
 export interface ChallengeResult {
@@ -44,10 +45,7 @@ export interface ChallengeStrategy<TPrompt = unknown, TAnswer = unknown> {
 /**
  * No challenge — approving is a single tap.
  *
- * What Discord and Steam ship. Appropriate when the QR was scanned inside your
- * own authenticated app, which already proves possession of the phone. Note
- * this is weaker than RFC 8628 §5.4 asks for: nothing stops a user approving a
- * code they never actually looked at.
+ * What Discord and Steam ship. Appropriate when the QR was scanned inside your own authenticated app, which already proves possession of the phone. It does not protect against a user approving a code they never compared with a screen, or one a phisher sent them. RFC 8628 §3.3.1 asks for the code to be shown and compared, so display it even with no challenge.
  */
 export const noChallenge = (): ChallengeStrategy<null, void> => ({
   kind: `none`,
@@ -58,9 +56,7 @@ export const noChallenge = (): ChallengeStrategy<null, void> => ({
 /**
  * The user types the code shown on the device.
  *
- * The RFC's own suggestion, and GitHub's sudo pattern. Highest friction,
- * strongest guarantee: an attacker who phished the QR cannot supply a code the
- * user can read off their own screen.
+ * GitHub's sudo pattern. The highest friction here: the user has to supply the code instead of tapping past it, which rules out approving without reading it — provided your UI does not print the code next to the field. It does not protect against remote phishing: an attacker who relays the code along with the link gives the user everything they need to type it.
  */
 export const codeEntryChallenge = (): ChallengeStrategy<
   { kind: `code-entry` },
@@ -81,7 +77,7 @@ export const codeEntryChallenge = (): ChallengeStrategy<
 /** What a triplet challenge hands the UI. */
 export interface TripletPrompt {
   kind: `triplet`;
-  /** The real code plus decoys, already shuffled. Render as-is. */
+  /** The real code plus decoys, already shuffled, all separated the way the device shows its own. Render as-is. */
   choices: string[];
 }
 
@@ -95,19 +91,24 @@ export interface TripletPrompt {
 const defaultShuffle = <T>(items: T[]): T[] => {
   const copy = [...items];
   for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = randomIndex(i + 1);
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;
 };
 
+/** Write `code` with the separators of `displayed`, so it cannot be told apart by its dash. Left alone when the lengths differ. */
+const formattedLike = (displayed: string, code: string): string => {
+  const characters = normalizeUserCode(code);
+  if (characters.length !== normalizeUserCode(displayed).length) return code;
+  let next = 0;
+  return displayed.replaceAll(/[a-zA-Z0-9]/gu, () => characters[next++]);
+};
+
 /**
  * The user picks the real code from a small set of decoys.
  *
- * Google's mobile approval pattern. Most of code-entry's guarantee at a
- * fraction of the friction — one tap instead of eight keystrokes — which
- * matters on a phone. A wrong pick is a real signal: the user is not looking
- * at the device they are authorizing.
+ * Google's mobile approval pattern. One tap instead of eight keystrokes, which matters on a phone. A wrong pick is a real signal: the user is not looking at the code they are authorizing. It is weaker than code entry, since a blind tap passes one time in three with the default two decoys (and this strategy does not limit retries), and like code entry it does not stop a phisher who relays the code.
  */
 export const tripletChallenge = ({
   decoys = 2,
@@ -123,7 +124,7 @@ export const tripletChallenge = ({
 } & { generate: () => string }): ChallengeStrategy<TripletPrompt, string> => ({
   kind: `triplet`,
   present: (userCode) => {
-    const choices = new Set<string>([normalizeUserCode(userCode)]);
+    const choices = new Set<string>([userCode]);
     // Set-based with a bounded retry: a generator that happens to emit the
     // real code (or a duplicate) would otherwise render two identical
     // choices, which is unanswerable.
@@ -132,7 +133,7 @@ export const tripletChallenge = ({
       choices.size <= decoys && attempt < decoys * 10;
       attempt++
     ) {
-      choices.add(normalizeUserCode(generate()));
+      choices.add(formattedLike(userCode, generate()));
     }
     return { kind: `triplet`, choices: shuffle([...choices]) };
   },
@@ -152,9 +153,7 @@ export const tripletChallenge = ({
  * interface. What it can do is give them a slot in the same machine, so a host
  * that has one is not forced outside the flow to use it.
  *
- * A biometric proves possession of the phone, NOT that the user looked at the
- * device screen — so for a public taproom TV, pair it with `codeEntry` or
- * `triplet` rather than using it alone.
+ * A biometric or passcode shows who is holding the phone, NOT that they looked at the device screen — so for a public taproom TV, pair it with `codeEntry` or `triplet` rather than using it alone. Neither half stops a phisher who relays the code to the real account owner.
  */
 export const platformChallenge = ({
   kind = `platform`,
@@ -182,8 +181,7 @@ export const platformChallenge = ({
 /**
  * Require several challenges in order.
  *
- * The composition that makes sense in practice: a biometric proves the phone,
- * a code check proves the screen. Neither alone covers both.
+ * The composition that makes sense in practice: a biometric checks who holds the phone, a code check that they have the code. Neither alone covers both, and together they still do not stop a relayed code.
  *
  * Short-circuits on the first failure, and its `present` returns every prompt
  * so a UI can render them as steps.

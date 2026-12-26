@@ -1,21 +1,17 @@
 /**
  * Attempt limiting for the approval endpoint.
  *
- * RFC 8628 §5.1 REQUIRES this, and a short code makes it load-bearing rather
- * than defensive. The demo's 4-character code carries roughly 17 bits — about
- * 160,000 combinations — which is trivially brute-forceable at HTTP speed and
- * perfectly safe at five attempts per window. Plex ships a code this short for
- * the same reason: the entropy budget moved from the code to the limiter.
+ * A user code is short enough to guess, so RFC 8628 §5.1 pairs it with a limit on attempts. hanko makes you choose one and leaves the counting to you.
  *
- * Counted per (IP, code) pair rather than per IP alone: a venue where every
- * device shares one NAT address would otherwise lock out real users the moment
- * one of them fat-fingered a code.
+ * Counted per approver. They are signed in, so a guesser spends their own allowance: there is no header to change for a fresh one, and a venue whose phones all share one address does not lock itself out. An attacker with many accounts still gets one allowance each, which is what your sign-up limits are for.
  *
  * In-memory, so it is per-instance and resets on restart. Correct for a demo
- * on one Node process and WRONG for the edge deployment hanko targets, where
- * an attacker just spreads attempts across instances — use Upstash, Durable
- * Objects, or your platform's limiter there.
+ * on one Node process and WRONG for more, where an attacker spreads attempts
+ * across instances — use Redis, a Durable Object, or your platform's limiter
+ * there.
  */
+
+import type { RateLimiter } from "@saeris/hanko/handlers";
 
 interface Attempt {
   count: number;
@@ -24,43 +20,22 @@ interface Attempt {
 }
 
 export interface RateLimitOptions {
-  /** Attempts allowed per window. RFC 8628 §5.1 suggests five. */
+  /** Requests allowed per window. Approving one device takes two: looking the code up, and deciding. */
   max?: number;
   /** Window length in ms. */
   windowMs?: number;
   now?: () => number;
 }
 
-/**
- * Best-effort client address.
- *
- * Behind a proxy the socket address is the proxy's, so the forwarded chain is
- * the only source of the real one. Falls back to a constant, which makes the
- * limiter global rather than per-client — degraded but never absent, since a
- * limiter that silently stops limiting is worse than a strict one.
- */
-const clientKey = (request: Request): string => {
-  const forwarded = request.headers
-    .get(`x-forwarded-for`)
-    ?.split(`,`)[0]
-    ?.trim();
-  if (forwarded !== undefined && forwarded.length > 0) return forwarded;
-  return request.headers.get(`cf-connecting-ip`) ?? `unknown`;
-};
-
 export const createRateLimiter = ({
-  max = 5,
+  max = 10,
   windowMs = 60_000,
   now = (): number => Date.now()
-}: RateLimitOptions = {}): ((
-  request: Request,
-  userCode: string
-) => boolean) => {
+}: RateLimitOptions = {}): RateLimiter => {
   const attempts = new Map<string, Attempt>();
 
-  return (request, userCode) => {
+  return ({ subject }) => {
     const at = now();
-    const key = `${clientKey(request)}:${userCode.toUpperCase()}`;
 
     // Swept opportunistically rather than on a timer: a serverless instance
     // may be frozen between requests, so a timer cannot be relied on to run.
@@ -68,16 +43,16 @@ export const createRateLimiter = ({
       if (at - attempt.since > windowMs) attempts.delete(existing);
     }
 
-    const current = attempts.get(key);
-    if (current === undefined || at - current.since > windowMs) {
-      attempts.set(key, { count: 1, since: at });
+    const current = attempts.get(subject);
+    if (current === undefined) {
+      attempts.set(subject, { count: 1, since: at });
       return true;
     }
 
     current.count += 1;
-    // Deliberately does NOT extend the window on a rejected attempt. Sliding it
-    // forward would let an attacker keep a victim locked out indefinitely by
-    // continuing to guess.
+    // Deliberately does NOT extend the window on a rejected attempt. Someone
+    // who mistyped a few times gets a minute's wait, not one that restarts
+    // whenever they try again.
     return current.count <= max;
   };
 };

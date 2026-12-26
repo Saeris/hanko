@@ -14,7 +14,10 @@
  */
 
 import { appleAppSiteAssociation, digitalAssetLinks } from "./linking.js";
-import type { HankoServer } from "./server.js";
+import { InvalidApprovalError } from "./server.js";
+import type { Approval, ApproveResult, HankoServer } from "./server.js";
+import { DEVICE_CODE_GRANT_TYPE } from "./types.js";
+import type { ClientDescription } from "./types.js";
 
 /** JSON with a status. Kept local so nothing imports a framework helper. */
 const json = (body: unknown, status = 200): Response =>
@@ -29,54 +32,120 @@ const json = (body: unknown, status = 200): Response =>
     }
   });
 
+type Params = Partial<Record<string, string>>;
+
+/** The most a request body may hold. Room for a form with a few choices in it; nothing in the protocol comes near. */
+const MAX_BODY_BYTES = 65_536;
+
+/** Client ids can be URLs, and this is as long as those are expected to work. */
+const MAX_CLIENT_ID_LENGTH = 2048;
+
+const MAX_SCOPE_LENGTH = 4096;
+
+/** Read a body as text, or `null` once it turns out to be larger than allowed. The rest is not read. */
+const readText = async (request: Request): Promise<string | null> => {
+  // Only a claim, so it can refuse a request but not vouch for one.
+  if (Number(request.headers.get(`content-length`)) > MAX_BODY_BYTES) {
+    return null;
+  }
+  if (!request.body) return ``;
+
+  const decoder = new TextDecoder();
+  let text = ``;
+  let size = 0;
+  // Leaving the loop early cancels the stream.
+  for await (const chunk of request.body) {
+    size += chunk.byteLength;
+    if (size > MAX_BODY_BYTES) return null;
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
+};
+
+/**
+ * Collect parameters, or `null` when one is given twice.
+ *
+ * RFC 6749 §3.1 and §3.2 forbid repeats, because two readers of one request can disagree about which counts. One sent without a value is left out, as RFC 8628 §3.1 requires, but still counts as given.
+ */
+const singleParams = (entries: URLSearchParams): Params | null => {
+  const names = [...entries.keys()];
+  if (new Set(names).size !== names.length) return null;
+  return Object.fromEntries([...entries].filter(([, value]) => value !== ``));
+};
+
+/** How many members a JSON object of scalars was written with. `JSON.parse` keeps only the last of any that repeat. */
+const countMembers = (text: string): number =>
+  [...text.matchAll(/"(?:[^"\\]|\\.)*"\s*(?<colon>:?)/gu)].filter(
+    (match) => match.groups?.colon === `:`
+  ).length;
+
+/**
+ * Parse a JSON body into string parameters, or `null` when it is not an object of scalars.
+ *
+ * Numbers and booleans are stringified, so `approved: true` reads like its form equivalent. Arrays and objects are refused because stringifying them invents values: `String(["true"])` is `"true"`. So is a member given twice, like a repeated form parameter. A `null` or empty member counts as omitted.
+ */
+const parseJsonParams = (text: string): Params | null => {
+  const body: unknown = JSON.parse(text);
+  if (typeof body !== `object` || body === null || Array.isArray(body)) {
+    return null;
+  }
+
+  const params: Params = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (value === null || value === ``) continue;
+    if (typeof value === `object`) return null;
+    params[key] = String(value);
+  }
+  // Last, because counting relies on there being nothing nested.
+  return countMembers(text) === Object.keys(body).length ? params : null;
+};
+
 /**
  * Read parameters from a form body or JSON.
  *
  * RFC 8628 specifies form encoding, but hosts routinely post JSON from their
  * own front end, and rejecting that would be pedantry rather than security.
+ *
+ * Returns `null` for a body that is unreadable, too large, not valid for its content type, or of any other type, or that repeats a parameter, so each endpoint answers in its own error shape instead of throwing. An empty non-JSON body is no parameters whatever its type, because a device may send none.
  */
-const readParams = async (
-  request: Request
-): Promise<Partial<Record<string, string>>> => {
-  const contentType = request.headers.get(`content-type`) ?? ``;
+const readParams = async (request: Request): Promise<Params | null> => {
+  const [mediaType] = (request.headers.get(`content-type`) ?? ``).split(`;`);
+  const type = mediaType.trim().toLowerCase();
 
-  if (contentType.includes(`application/json`)) {
-    const body: unknown = await request.json();
-    if (typeof body !== `object` || body === null) return {};
-    return Object.fromEntries(
-      Object.entries(body).map(([key, value]) => [key, String(value)])
-    );
-  }
+  try {
+    const text = await readText(request);
+    if (text === null) return null;
+    if (type === `application/json`) return parseJsonParams(text);
+    if (text === ``) return {};
+    if (type !== `application/x-www-form-urlencoded`) return null;
 
-  // `URLSearchParams` over `request.formData()`: the spec sends
-  // `application/x-www-form-urlencoded`, which this parses exactly, while
-  // `formData()` drags in multipart handling that is both deprecated on the
-  // server and useless here — no field in this protocol is a file.
-  const params: Partial<Record<string, string>> = {};
-  for (const [key, value] of new URLSearchParams(await request.text())) {
-    params[key] = value;
+    // `URLSearchParams` over `request.formData()`: the spec sends
+    // `application/x-www-form-urlencoded`, which this parses exactly, while
+    // `formData()` drags in multipart handling that is both deprecated on the
+    // server and useless here — no field in this protocol is a file.
+    return singleParams(new URLSearchParams(text));
+  } catch {
+    return null;
   }
-  return params;
 };
 
 /**
- * Hook for the rate limiting RFC 8628 §5.1 requires.
+ * Decides whether this approver may try another code. Return `false` to answer 429.
  *
- * hanko deliberately does not implement it: an effective limiter needs the IP,
- * which lives in a platform-specific header (`CF-Connecting-IP`,
- * `x-forwarded-for`), and needs storage this library should not assume. What
- * it can do is make the seam explicit so the requirement is not silently
- * skipped.
+ * RFC 8628 §5.1 counts on attempts being limited, because the code is short enough to guess. hanko does not ship a limiter: a useful one needs storage shared by every instance, which this library should not assume.
  *
- * Return `false` to reject with 429.
+ * Count per `subject`. They are authenticated, so guessing costs them their allowance rather than a header they can change, and a venue whose phones all share one address does not lock itself out. Do not count per code: every guess is a different one, so nobody would ever reach the limit.
+ *
+ * Called once for looking a code up and once for deciding it, so an ordinary approval spends two.
  */
-export type RateLimiter = (
-  request: Request,
-  userCode: string
-) => Promise<boolean> | boolean;
+export type RateLimiter = (context: {
+  request: Request;
+  /** The approver, as returned by `authenticate`. */
+  subject: string;
+}) => Promise<boolean> | boolean;
 
-export interface HandlerOptions {
-  server: HankoServer;
+export interface HandlerOptions<T = unknown> {
+  server: HankoServer<T>;
   /**
    * Identify the approving user from their session.
    *
@@ -84,85 +153,114 @@ export interface HandlerOptions {
    * `subject` the device is signed in as. Read it from YOUR session — never
    * from the request body, which the client controls.
    *
-   * Return `null` when unauthenticated, and the approval endpoint answers 401.
+   * Return `null` when unauthenticated, and the approval endpoint answers 401. Anything else that is not a non-empty string gets the same answer.
+   *
+   * An error thrown here, or by any other function you pass in, is not caught: it rejects the handler, and your framework answers for it. Nothing has been decided at that point.
    */
   authenticate: (request: Request) => Promise<string | null> | string | null;
   /**
-   * Guard the approval endpoint. Strongly recommended — see {@link RateLimiter}.
+   * Limit attempts at the approval endpoint. See {@link RateLimiter}.
+   *
+   * Required, so that going without is a decision someone can see. Pass `false` when something in front of this endpoint already limits it.
    */
-  rateLimit?: RateLimiter;
+  rateLimit: RateLimiter | false;
+  /**
+   * Describe a client for the approval page, from wherever you keep them: a table, or the client's own metadata document. Return `null` for one you do not know.
+   *
+   * The result is added to the approval `GET` as `client_name`, `client_uri` and `logo_uri`, the names RFC 7591 §2 gives them. When the text comes from the client, it can claim to be anyone, so show the `client_id` next to it.
+   */
+  describeClient?: (
+    clientId: string
+  ) => Promise<ClientDescription | null> | ClientDescription | null;
+  /**
+   * What this approval carries to the device, as the `data` of `approve`. Called only when the user approves.
+   *
+   * `params` is the submitted form, which the client controls: use it to learn which venue or profile the user picked, and check that `subject` may grant it. The server's `parseApproval` validates the shape, and a value it refuses answers 400 without spending the code.
+   */
+  approvalData?: (context: {
+    request: Request;
+    subject: string;
+    /** One value each: a request that repeats a parameter is refused. For a list, send one field and split it. */
+    params: Params;
+  }) => unknown;
 }
 
 /**
- * Public origin this request actually arrived on.
+ * Public origin of a request that came through a proxy or tunnel you run.
  *
- * `request.url` is unreliable behind a proxy: it carries the internal host the
- * proxy forwarded to, not the one the client typed. `x-forwarded-host` and
- * `x-forwarded-proto` carry the real ones, and every common proxy sets them —
- * ngrok, Cloudflare, Vercel, nginx.
+ * Behind one, `request.url` carries the internal address. The proxy puts the one the client used in `x-forwarded-host` and `x-forwarded-proto`, and this reads them, falling back to `request.url` when they are missing or unusable. That goes for each: a proxy that names only the host is taken to speak the scheme the request arrived with, so one that adds TLS has to send `x-forwarded-proto`.
  *
- * Returns `null` when nothing usable is present, so the caller falls back to
- * its configured value rather than guessing.
- *
- * These headers are CLIENT-CONTROLLABLE when no proxy strips them, so this is
- * only safe for building a URL the same client will visit. Never use it for an
- * authorization decision.
+ * Only use it when every request passes through a proxy that OVERWRITES those headers. Anyone can send them, so without such a proxy the caller picks the origin. Never use the result for an authorization decision.
  */
-const forwardedOrigin = (request: Request): string | null => {
-  const host = request.headers.get(`x-forwarded-host`);
-  if (host === null || host.length === 0) return null;
+export const forwardedOrigin = (request: Request): string => {
+  const { origin: fallback, protocol } = new URL(request.url);
 
   // A comma-separated list when several proxies chained; the first is the
   // original client-facing host. Each hop appends, so taking the last would
   // give the innermost proxy — the one host guaranteed to be private.
-  const [first] = host.split(`,`);
-  const cleaned = first.trim();
-  if (cleaned.length === 0) return null;
+  const first = (header: string): string =>
+    request.headers.get(header)?.split(`,`)[0].trim() ?? ``;
 
-  const proto = request.headers.get(`x-forwarded-proto`)?.split(`,`)[0]?.trim();
-  return `${proto === undefined || proto.length === 0 ? `https` : proto}://${cleaned}`;
+  const host = first(`x-forwarded-host`);
+  const proto = first(`x-forwarded-proto`) || protocol.replace(`:`, ``);
+  if (host === `` || !/^https?$/iu.test(proto)) return fallback;
+
+  try {
+    // Through `URL` rather than concatenated, so a path or credentials in the header are dropped.
+    return new URL(`${proto}://${host}`).origin;
+  } catch {
+    return fallback;
+  }
 };
 
 /**
  * The device-authorization endpoint. `POST /device/authorize`.
  *
- * Unauthenticated: the whole point is that the device has no credentials yet.
+ * Unauthenticated: the whole point is that the device has no credentials yet. That also means anyone can fill your store with grants, so limit it per address in front of this handler. A `client_id` over 2048 characters or a `scope` over 4096 is refused.
+ *
+ * @throws {TypeError} when neither this nor the server has a `verificationUri`.
  */
-export const createAuthorizationHandler =
-  ({
-    server,
-    verificationPath = `/link`,
-    trustForwardedHost = true
-  }: Pick<HandlerOptions, `server`> & {
-    /** Path of the approval page, appended to the detected origin. */
-    verificationPath?: string;
-    /**
-     * Derive the verification URI from the request's forwarded headers.
-     *
-     * On by default because it is what makes one deployment work across a
-     * preview URL, a custom domain, and a tunnel without a redeploy. Set false
-     * to always use the configured `verificationUri` — worth doing if your
-     * platform does not strip client-sent `x-forwarded-*` headers and you would
-     * rather pin the origin than trust them.
-     */
-    trustForwardedHost?: boolean;
-  }) =>
-  async (request: Request): Promise<Response> => {
+export const createAuthorizationHandler = ({
+  server,
+  verificationUri
+}: Pick<HandlerOptions, `server`> & {
+  /**
+   * The approval page's URL, when it is only known per request. Defaults to the server's configured `verificationUri`, which no request can change.
+   *
+   * For a dev stack or a deployment behind a proxy you control: `(request) => \`\${forwardedOrigin(request)}/link\``. Read {@link forwardedOrigin} first.
+   */
+  verificationUri?: (request: Request) => string;
+}): ((request: Request) => Promise<Response>) => {
+  // Checked when the handler is made, so a missing link fails at startup and not on every device.
+  if (!verificationUri && server.verificationUri === undefined) {
+    throw new TypeError(
+      `verificationUri is required: configure it on the server, or pass it here`
+    );
+  }
+
+  return async (request) => {
     if (request.method !== `POST`) {
       return json({ error: `method_not_allowed` }, 405);
     }
 
-    const origin = trustForwardedHost ? forwardedOrigin(request) : null;
     const params = await readParams(request);
+    if (
+      params === null ||
+      (params.client_id ?? ``).length > MAX_CLIENT_ID_LENGTH ||
+      (params.scope ?? ``).length > MAX_SCOPE_LENGTH
+    ) {
+      return json({ error: `invalid_request` }, 400);
+    }
+
     const grant = await server.requestAuthorization({
       clientId: params.client_id,
       scope: params.scope,
       // Undefined falls through to the server's configured value.
-      verificationUri:
-        origin === null ? undefined : `${origin}${verificationPath}`
+      verificationUri: verificationUri?.(request)
     });
     return json(grant);
   };
+};
 
 /**
  * The token endpoint. `POST /device/token`.
@@ -172,18 +270,20 @@ export const createAuthorizationHandler =
  * client distinguishes them by body rather than status.
  */
 export const createTokenHandler =
-  ({
+  <T>({
     server,
     createSession
-  }: Pick<HandlerOptions, `server`> & {
+  }: Pick<HandlerOptions<T>, `server`> & {
     /**
      * Mint whatever credential the device should receive.
      *
-     * hanko carries the `subject` and stops there — issuing sessions is your
+     * hanko carries the approval and stops there — issuing sessions is your
      * auth system's job, and duplicating it would make this library compete
      * with Better-Auth instead of composing with it.
+     *
+     * **The grant is already spent when this runs.** An error here is not caught, so the device gets your framework's error page, and its next poll gets `expired_token`: the user has to start again. Keep it to work that is unlikely to fail, and retry inside it.
      */
-    createSession: (subject: string) => unknown;
+    createSession: (approval: Approval<T>) => unknown;
   }) =>
   async (request: Request): Promise<Response> => {
     if (request.method !== `POST`) {
@@ -191,23 +291,32 @@ export const createTokenHandler =
     }
 
     const params = await readParams(request);
-    const deviceCode = params.device_code;
-    if (deviceCode === undefined) {
-      return json({ error: `invalid_request` }, 400);
-    }
+    if (params === null) return json({ error: `invalid_request` }, 400);
 
-    const result = await server.poll(deviceCode);
+    // Both checks run before `poll`, which spends an approved grant.
+    const { grant_type: grantType, device_code: deviceCode } = params;
+    if (!grantType) return json({ error: `invalid_request` }, 400);
+    if (grantType !== DEVICE_CODE_GRANT_TYPE) {
+      return json({ error: `unsupported_grant_type` }, 400);
+    }
+    if (!deviceCode) return json({ error: `invalid_request` }, 400);
+
+    const result = await server.poll(deviceCode, {
+      clientId: params.client_id ?? null
+    });
 
     switch (result.status) {
       case `approved`: {
-        return json(await createSession(result.subject));
+        const { subject, data, clientId, scope } = result;
+        return json(await createSession({ subject, data, clientId, scope }));
       }
       case `slow_down`: {
         return json({ error: result.error, interval: result.interval }, 400);
       }
       case `pending`:
       case `denied`:
-      case `expired`: {
+      case `expired`:
+      case `invalid`: {
         return json({ error: result.error }, 400);
       }
       // no default
@@ -219,27 +328,50 @@ export const createTokenHandler =
  *
  * Both require an authenticated user: this runs on the phone that is already
  * signed in, and the identity it resolves is what the device inherits.
+ *
+ * If `authenticate` reads a cookie, check the request's `Origin` before calling this. Otherwise another site can have the browser of a signed-in user approve a code for it. Forbid framing the page that posts here too, or a site can put it under something the user means to click.
  */
-export const createApprovalHandler =
-  ({ server, authenticate, rateLimit }: HandlerOptions) =>
-  async (request: Request): Promise<Response> => {
+export const createApprovalHandler = <T>({
+  server,
+  authenticate,
+  rateLimit,
+  describeClient,
+  approvalData
+}: HandlerOptions<T>): ((request: Request) => Promise<Response>) => {
+  // For callers without TypeScript. Checked when the handler is made, so a missing limit fails at startup instead of going unnoticed.
+  if (rateLimit !== false && typeof rateLimit !== `function`) {
+    throw new TypeError(
+      `rateLimit is required: pass a limiter, or false to go without one`
+    );
+  }
+
+  return async (request) => {
     const subject = await authenticate(request);
-    if (subject === null) return json({ error: `unauthorized` }, 401);
+    // Not only `null`: an untyped session lookup answers `undefined` or an empty string just as easily, and neither is somebody.
+    if (typeof subject !== `string` || subject === ``) {
+      return json({ error: `unauthorized` }, 401);
+    }
 
     if (request.method === `GET`) {
-      const userCode = new URL(request.url).searchParams.get(`user_code`);
-      if (userCode === null) return json({ error: `invalid_request` }, 400);
+      const params = singleParams(new URL(request.url).searchParams);
+      const userCode = params?.user_code;
+      if (userCode === undefined) {
+        return json({ error: `invalid_request` }, 400);
+      }
 
-      if (rateLimit && !(await rateLimit(request, userCode))) {
+      if (rateLimit && !(await rateLimit({ request, subject }))) {
         return json({ error: `slow_down` }, 429);
       }
 
-      const grant = await server.lookupByUserCode(userCode);
-      // Unknown and expired collapse to one answer: distinguishing them would
-      // let an attacker probe which codes are live.
-      if (!grant || grant.status !== `pending`) {
-        return json({ error: `invalid_code` }, 404);
-      }
+      const grant = await server.lookup(userCode);
+      // Unknown, decided and expired collapse to one answer: distinguishing
+      // them would let an attacker probe which codes are live.
+      if (!grant) return json({ error: `invalid_code` }, 404);
+
+      const client =
+        grant.clientId === undefined
+          ? null
+          : await describeClient?.(grant.clientId);
 
       // Returns the code, because RFC 8628 §3.3.1 asks for exactly that:
       //
@@ -250,43 +382,55 @@ export const createApprovalHandler =
       // The mitigation is a VISUAL comparison against a physically separate
       // screen, not a memory test. Withholding it would leave the user
       // approving an unlabelled request, which is strictly worse: they would
-      // have nothing to compare at all.
-      //
-      // `device_code` is never returned. That one IS a bearer credential —
-      // echoing it would let anyone who can resolve a user code redeem the
-      // grant themselves.
+      // have nothing to compare at all. It is the code as the device shows it,
+      // separator included, so there is no difference to puzzle over.
       return json({
-        user_code: grant.user_code,
+        user_code: grant.userCode,
         client_id: grant.clientId,
-        scope: grant.scope
+        scope: grant.scope,
+        expires_in: grant.expiresInSeconds,
+        client_name: client?.name,
+        client_uri: client?.uri,
+        logo_uri: client?.logoUri
       });
     }
 
     if (request.method === `POST`) {
       const params = await readParams(request);
-      const userCode = params.user_code;
-      if (userCode === undefined) {
+      const userCode = params?.user_code;
+      if (params === null || userCode === undefined) {
         return json({ error: `invalid_request` }, 400);
       }
 
-      if (rateLimit && !(await rateLimit(request, userCode))) {
+      if (rateLimit && !(await rateLimit({ request, subject }))) {
         return json({ error: `slow_down` }, 429);
       }
 
       // Explicit opt-in to approval. A missing field denies rather than
       // approves: a malformed request must never grant access.
       const approved = params.approved === `true`;
-      const result = approved
-        ? await server.approve(userCode, subject)
-        : await server.deny(userCode);
+      let result: ApproveResult;
+      try {
+        result = approved
+          ? await server.approve(userCode, {
+              subject,
+              data: await approvalData?.({ request, subject, params })
+            })
+          : await server.deny(userCode);
+      } catch (error) {
+        if (!(error instanceof InvalidApprovalError)) throw error;
+        return json({ error: `invalid_request` }, 400);
+      }
 
+      // Every refusal is the GET's answer. Passing `result.reason` through would tell a guesser which codes are real.
       return result.ok
         ? json({ ok: true, approved })
-        : json({ error: result.reason ?? `invalid_code` }, 400);
+        : json({ error: `invalid_code` }, 404);
     }
 
     return json({ error: `method_not_allowed` }, 405);
   };
+};
 
 /**
  * All three handlers, plus a router for hosts that prefer one entry point.
@@ -295,9 +439,10 @@ export const createApprovalHandler =
  * — but the individual handlers exist so file-based routing (Astro, Next,
  * SvelteKit) can mount each at its own path.
  */
-export const createHandlers = (
-  options: HandlerOptions & {
-    createSession: (subject: string) => unknown;
+export const createHandlers = <T>(
+  options: HandlerOptions<T> & {
+    createSession: (approval: Approval<T>) => unknown;
+    verificationUri?: (request: Request) => string;
   }
 ): {
   authorize: (request: Request) => Promise<Response>;

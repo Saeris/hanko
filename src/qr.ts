@@ -24,10 +24,10 @@ export interface DeviceQrOptions {
    * right trade. Raise it only if you overlay a logo.
    */
   ecLevel?: `L` | `M` | `Q` | `H`;
-  /** Foreground. Must stay dark-on-light for reliable scanning. */
+  /** Foreground. Keep it darker than the background unless you control what reads it; see {@link DeviceQrOptions.background}. */
   color?: string;
   /**
-   * Background. Keep it opaque and light.
+   * Background. Keep it opaque, and light by default.
    *
    * Do not make this transparent to sit the QR on a dark or photographic
    * backdrop — scanners need the quiet zone to contrast with the modules.
@@ -43,8 +43,8 @@ export interface DeviceQrOptions {
    * scanner rather than a polarity mismatch.
    *
    * So invert deliberately, not by accident: it is fine when you control the
-   * readers and have configured them for it (see `setInversionMode`), and a
-   * silent failure when you have not.
+   * readers and they try both polarities, as `@saeris/handoku` does by default,
+   * and a silent failure when they do not.
    */
   background?: string;
   /** Quiet-zone width in modules. The spec minimum is 4; do not go below it. */

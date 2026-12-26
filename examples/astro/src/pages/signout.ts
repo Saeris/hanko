@@ -1,5 +1,5 @@
 import type { APIRoute } from "astro";
-import { SESSION_COOKIE, sessionToken } from "../lib/hanko.js";
+import { SESSION_COOKIE, sameOrigin, sessionToken } from "../lib/hanko.js";
 import { revokeToken } from "../lib/sessions.js";
 
 /**
@@ -11,9 +11,14 @@ import { revokeToken } from "../lib/sessions.js";
  *
  * A POST rather than a GET: a link that signs you out can be triggered by a
  * prefetch or an image tag on another site, which is the classic CSRF-logout
- * nuisance.
+ * nuisance. A form on another site can still POST, which is what the origin
+ * check is for.
  */
-export const POST: APIRoute = ({ request, cookies, redirect }) => {
+export const POST: APIRoute = ({ request, url, cookies, redirect }) => {
+  if (!sameOrigin(request, url)) {
+    return new Response(`Sign out from this site.`, { status: 403 });
+  }
+
   const token = sessionToken(request);
   if (token !== undefined) revokeToken(token);
 

@@ -34,14 +34,16 @@ export type GrantState =
 
 /** Events that can move a grant. */
 export type GrantEvent =
-  /** The user authorized on their phone. Carries who they are. */
-  | { type: `APPROVE`; subject: string }
+  /** The user authorized on their phone. Carries who they are and what they approved. */
+  | { type: `APPROVE`; subject: string; data?: unknown }
   /** The user refused. */
   | { type: `DENY` }
   /** The deadline passed. Raised on read, not by a timer — see `server.ts`. */
   | { type: `EXPIRE` }
   /** The device redeemed its approval. Terminal. */
-  | { type: `REDEEM` };
+  | { type: `REDEEM` }
+  /** The device came for its approval and the data in it no longer parses. Terminal. */
+  | { type: `INVALIDATE`; error: unknown };
 
 /**
  * Transitions, as a table.
@@ -66,6 +68,8 @@ const GRANT_TRANSITIONS: {
   // deadline must not stay redeemable indefinitely.
   approved: {
     REDEEM: `consumed`,
+    // Spent like a redemption, though the device gets nothing: an approval that cannot be delivered now must not turn deliverable later.
+    INVALIDATE: `consumed`,
     EXPIRE: `expired`
   }
   // denied, expired, consumed: terminal. No entry, so no event moves them.
@@ -97,7 +101,7 @@ export const isGrantSettled = (state: GrantState): boolean =>
  *
  * States mirror what the screen is doing, so a UI can render directly from
  * them: `waiting` is the gap between polls, `polling` is a request in flight.
- * The three terminal states are the outcomes the screen must show.
+ * The terminal states are the outcomes the screen must show.
  */
 export type PollState =
   | `idle`
@@ -106,7 +110,17 @@ export type PollState =
   | `authorized`
   | `denied`
   | `expired`
+  /** The token endpoint refused in a way that retrying cannot fix. */
+  | `failed`
   | `aborted`;
+
+/** Why a flow ended in `failed`. */
+export interface PollFailure {
+  /** The OAuth error code, or `http_<status>` when the response carried none. */
+  code: string;
+  /** The server's `error_description`, when it sent one. */
+  description?: string;
+}
 
 /**
  * Events driving the poll loop.
@@ -121,6 +135,8 @@ export type PollEvent =
   | { type: `SLOW_DOWN` }
   | { type: `ACCESS_DENIED` }
   | { type: `EXPIRED_TOKEN` }
+  /** Any other error. Carries the reason, because "failed" alone is not actionable. */
+  | { type: `FAILED`; error: PollFailure }
   /** A response with no `error` — the grant was redeemed. */
   | { type: `SUCCESS` }
   /** Network failure. Distinct from SLOW_DOWN: congestion, not policy. */
@@ -151,10 +167,11 @@ const POLL_TRANSITIONS: {
     SUCCESS: `authorized`,
     ACCESS_DENIED: `denied`,
     EXPIRED_TOKEN: `expired`,
+    FAILED: `failed`,
     DEADLINE: `expired`,
     ABORT: `aborted`
   }
-  // authorized, denied, expired, aborted: terminal.
+  // authorized, denied, expired, failed, aborted: terminal.
 };
 
 /**
@@ -165,12 +182,16 @@ const POLL_TRANSITIONS: {
  * `waiting` at 5s and `waiting` at 20s are the same state, different context.
  */
 export interface PollContext {
-  /** Current wait between polls, in seconds. */
+  /** Current wait between polls, in seconds. Longer than {@link serverIntervalSeconds} while the server cannot be reached. */
   intervalSeconds: number;
-  /** Epoch ms after which the flow is over regardless of the server. */
+  /** What the server asked for, raised by every `slow_down`. The wait never goes below it, and returns to it when an outage ends. */
+  serverIntervalSeconds: number;
+  /** When the flow is over regardless of the server, in ms on the client's own clock. Close to epoch time by default, but not adjusted when the wall clock is. */
   deadline: number;
   /** Polls attempted. Useful for UI ("still waiting…") and diagnostics. */
   attempts: number;
+  /** Why the flow failed. Set only in the `failed` state. */
+  error?: PollFailure;
 }
 
 export const canTransitionPoll = (
@@ -187,7 +208,7 @@ export const isPollSettled = (state: PollState): boolean =>
 /** RFC 8628 §3.5: `slow_down` adds exactly this many seconds, permanently. */
 export const SLOW_DOWN_INCREMENT_SECONDS = 5;
 
-/** Ceiling for network backoff, so a long outage cannot stall the flow. */
+/** Ceiling for network backoff, so a long outage cannot stall the flow. A server that asks for a longer interval than this still gets it. */
 export const MAX_BACKOFF_SECONDS = 60;
 
 /**
@@ -204,10 +225,13 @@ export const pollContextTransition = (
 ): PollContext => {
   switch (event.type) {
     case `SLOW_DOWN`: {
-      // Additive and sticky. Never reset on a later success.
+      // Additive and sticky. Never reset on a later success. Added to what the server asked for, not to a backoff it knows nothing about.
+      const intervalSeconds =
+        context.serverIntervalSeconds + SLOW_DOWN_INCREMENT_SECONDS;
       return {
         ...context,
-        intervalSeconds: context.intervalSeconds + SLOW_DOWN_INCREMENT_SECONDS,
+        intervalSeconds,
+        serverIntervalSeconds: intervalSeconds,
         attempts: context.attempts + 1
       };
     }
@@ -216,18 +240,25 @@ export const pollContextTransition = (
       // failures specifically, as distinct from the server's pacing signal.
       return {
         ...context,
-        intervalSeconds: Math.min(
-          context.intervalSeconds * 2,
-          MAX_BACKOFF_SECONDS
+        intervalSeconds: Math.max(
+          context.serverIntervalSeconds,
+          Math.min(context.intervalSeconds * 2, MAX_BACKOFF_SECONDS)
         ),
         attempts: context.attempts + 1
       };
     }
     case `AUTHORIZATION_PENDING`: {
-      return { ...context, attempts: context.attempts + 1 };
+      // An answer means any outage is over, so the backoff is too.
+      return {
+        ...context,
+        intervalSeconds: context.serverIntervalSeconds,
+        attempts: context.attempts + 1
+      };
     }
-    // Lifecycle and terminal events carry no cadence change: the interval a
-    // flow ended on is not information anyone needs afterwards.
+    case `FAILED`: {
+      return { ...context, error: event.error };
+    }
+    // The other lifecycle and terminal events carry no cadence change: the interval a flow ended on is not information anyone needs afterwards.
     case `START`:
     case `TICK`:
     case `SUCCESS`:
@@ -244,12 +275,12 @@ export const pollContextTransition = (
 /**
  * Map a token-endpoint response's `error` field to a poll event.
  *
- * `undefined` means success. An unrecognized code maps to
- * `AUTHORIZATION_PENDING` rather than success or failure: an unknown code is
- * not evidence the user decided anything, and the deadline still bounds the
- * loop. Treating it as success would sign the device in on a garbage payload.
+ * `undefined` means success. RFC 8628 §3.5 continues only on `authorization_pending` and `slow_down`, so every code not named here is `FAILED`: neither a sign-in nor a denial, since the user decided nothing, but not worth asking again either.
  */
-export const eventForTokenError = (error: string | undefined): PollEvent => {
+export const eventForTokenError = (
+  error: string | undefined,
+  description?: string
+): PollEvent => {
   switch (error) {
     case undefined: {
       return { type: `SUCCESS` };
@@ -267,7 +298,7 @@ export const eventForTokenError = (error: string | undefined): PollEvent => {
       return { type: `EXPIRED_TOKEN` };
     }
     default: {
-      return { type: `AUTHORIZATION_PENDING` };
+      return { type: `FAILED`, error: { code: error, description } };
     }
   }
 };

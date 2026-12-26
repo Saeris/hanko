@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import {
   BASE20_ALPHABET,
   NUMERIC_ALPHABET,
@@ -83,6 +83,33 @@ describe(`generateUserCode`, () => {
     // credential.
     expect(() => generateUserCode({ length: 0 })).toThrow(RangeError);
     expect(() => generateUserCode({ alphabet: `A` })).toThrow(RangeError);
+    // No iteration of the drawing loop runs for NaN, so this one was the empty code.
+    expect(() => generateUserCode({ length: Number.NaN })).toThrow(RangeError);
+  });
+
+  it(`refuses an alphabet that typed codes could not match`, () => {
+    // WHY: input is stripped to A-Z and 0-9 and uppercased before it is compared. A code made of anything else is stripped to nothing, so every such code is the same empty one, and a lone dash finds whichever grant is waiting. A repeated character makes codes easier to guess than their length suggests.
+    for (const alphabet of [`→←↑↓`, `ABC-`, `abcdef`, `AABC`, ``]) {
+      expect(
+        () => generateUserCode({ alphabet }),
+        `alphabet: ${alphabet}`
+      ).toThrow(RangeError);
+    }
+  });
+
+  it(`refuses an alphabet too long to draw from, instead of hanging`, () => {
+    // WHY: an index is drawn from one byte. Past 256 choices no byte is acceptable and the loop never ends, which on a server is every request at once.
+    const random = vi
+      .spyOn(crypto, `getRandomValues`)
+      .mockImplementationOnce((buffer) => buffer)
+      .mockImplementation(() => {
+        throw new Error(`still drawing`);
+      });
+    const alphabet = Array.from({ length: 257 }, (_, index) =>
+      String.fromCharCode(0x4e00 + index)
+    ).join(``);
+    expect(() => generateUserCode({ alphabet })).toThrow(RangeError);
+    random.mockRestore();
   });
 });
 

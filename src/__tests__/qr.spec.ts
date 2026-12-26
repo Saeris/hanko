@@ -40,7 +40,7 @@ describe(`renderDeviceQr`, () => {
 
   it(`honours an explicit inversion`, () => {
     // WHY: the device screen renders Plex-style light-on-dark deliberately,
-    // paired with `setInversionMode('both')` on the approving page. The two
+    // paired with a decoder that reads both polarities on the approving page. The two
     // are load-bearing together — this pins the rendering half so a change
     // here cannot silently break a scanner configured for it.
     const svg = renderDeviceQr(url, {

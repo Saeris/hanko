@@ -95,17 +95,8 @@ cypress/e2e/build
 .claude/*
 !.claude/skills/
 
-# CPU profiles emitted by scripts/profile.mjs
-profiles/
-*.cpuprofile
-
 # Astro generated types and build output
 .astro/
-
-# Benchmark corpus, fetched on demand by `yarn corpus`. Never committed:
-# it is 251MB and published without a licence, so it is a development
-# tool rather than a dependency.
-.corpus/
 
 # Vercel build output
 .vercel
